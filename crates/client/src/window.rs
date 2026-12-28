@@ -289,7 +289,9 @@ impl App {
     fn person(&mut self, ui: &mut egui::Ui, c: &mut Config, row: &Row, me: bool, admin: bool) {
         let Row { user, talking, person } = row;
         let look = look(ui);
-        let (rect, whole) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+        // By person, not by place: an open menu must not pass to somebody else when the list moves.
+        let whole = ui.interact(rect, egui::Id::unique(("person", user.id)), Sense::click());
         if !ui.is_rect_visible(rect) {
             return;
         }

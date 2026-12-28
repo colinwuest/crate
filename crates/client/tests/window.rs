@@ -69,6 +69,27 @@ impl Robot {
         self.look();
     }
 
+    /// For what may move at the very moment it is clicked.
+    fn click_until(&mut self, text: &str, expected: &str) {
+        let start = Instant::now();
+        while !self.sees(expected) {
+            assert!(start.elapsed() < Duration::from_secs(8), "clicking {text:?} for {expected:?}");
+            if let Some(button) = self.window.query_by_label(text) {
+                button.click();
+            }
+            self.look();
+        }
+    }
+
+    fn wait_until_gone(&mut self, name: &str) {
+        let start = Instant::now();
+        while self.window.query_by_label(name).is_some() {
+            assert!(start.elapsed() < Duration::from_secs(8), "{name:?} is still there");
+            std::thread::sleep(Duration::from_millis(10));
+            self.window.step();
+        }
+    }
+
     fn double_click(&mut self, text: &str) {
         // Or the last click before would make it three.
         self.window.run_steps(20);
@@ -421,8 +442,7 @@ fn trouble_with_the_connection() {
     ann.wait_for("Connection lost. Reconnecting in");
     ann.click("Now");
     ann.wait_for("onnecting to 127.0.0.1");
-    ann.click("Cancel");
-    ann.wait_for("Your name");
+    ann.click_until("Cancel", "Your name");
 
     // On the way back.
     ann.state.lock().drops = 1;
@@ -863,6 +883,21 @@ fn administrators_kick_and_ban() {
     ann.look();
     assert_eq!(why(&mut bob), "Ann kicked you from this server: asleep");
     assert!(!ann.sees("Kick Bob?"));
+    ann.wait_until_gone("Bob");
+
+    // A menu stays with its person when the list moves.
+    let above = join(&runtime, server, "Abe");
+    ann.wait_for("Abe");
+    ann.window.get_by_label("Cat").click_secondary();
+    ann.look();
+    assert!(ann.sees("Volume of Cat"));
+    drop(above);
+    ann.wait_until_gone("Abe");
+    ann.look();
+    assert!(ann.sees("Volume of Cat") && !ann.sees("Volume of Eve"));
+    ann.window.key_press(egui::Key::Escape);
+    ann.look();
+
     for who in ["Eve", "Cat"] {
         out(&mut ann, who, "Ban…");
         if who == "Eve" {
@@ -870,6 +905,7 @@ fn administrators_kick_and_ban() {
             ann.look();
         }
         ann.click("Ban");
+        ann.wait_until_gone(who);
     }
     assert_eq!(why(&mut eve), "Ann banned you from this server: rude");
     assert_eq!(why(&mut cat), "Ann banned you from this server.");
