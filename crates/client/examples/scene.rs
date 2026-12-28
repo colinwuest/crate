@@ -5,7 +5,7 @@
 //!     cargo run -p acre-client --example scene -- settings dark picture.png
 //!
 //! What to show: main, settings, strict (settings where
-//! only push to talk is allowed), login, connecting, trouble or setup. With a file name, it
+//! only push to talk is allowed), admin (settings of an administrator), ban, login, connecting, trouble or setup. With a file name, it
 //! saves a picture there and ends. It uses neither Arma's connection nor any sound device.
 
 use acre_client::codec::{Encoder, PACKET};
@@ -22,7 +22,7 @@ use eframe::egui;
 use std::time::{Duration, Instant};
 
 /// Name, country, loss of what they hear in hundredths of a percent, in the game, talking.
-const PEOPLE: [(&str, &str, u16, bool, bool); 10] = [
+const PEOPLE: [(&str, &str, u16, bool, bool); 9] = [
     ("Alvarez", "ES", 0, true, false),
     ("Bennett", "US", 0, true, true),
     ("Dubois", "FR", 180, true, false),
@@ -31,7 +31,6 @@ const PEOPLE: [(&str, &str, u16, bool, bool); 10] = [
     ("Silva", "BR", 900, true, false),
     ("Tanaka", "JP", 0, true, false),
     ("Kowalski", "PL", 0, false, false),
-    ("Murphy", "", 0, false, false),
     ("Novak", "CZ", 0, false, false),
 ];
 
@@ -76,6 +75,7 @@ fn main() -> eframe::Result {
         listen: ([127, 0, 0, 1], 0).into(),
         name: "Example Group".into(),
         password: String::new(),
+        admin_password: "boss".into(),
         voice_activation: screen != "strict",
         channels: vec![
             ChannelConfig { symbol: "🏠".into(), ..channel("Lobby", "") },
@@ -109,23 +109,22 @@ fn main() -> eframe::Result {
     let (game, messages) = std::sync::mpsc::sync_channel(1000);
     std::thread::spawn(move || messages.into_iter().for_each(drop));
 
-    if matches!(screen.as_str(), "main" | "settings" | "strict" | "trouble") {
+    if matches!(screen.as_str(), "main" | "settings" | "strict" | "admin" | "ban" | "trouble") {
         for (name, country, loss, in_game, talking) in PEOPLE {
             runtime.spawn(async move {
                 let mut dummy = Dummy::join(&endpoint().unwrap(), address, name, "").await.unwrap();
-                if !country.is_empty() {
-                    dummy.say(&ToServer::Country(Country::new(country))).await.unwrap();
-                }
-                if name != "Murphy" {
-                    let quality = Quality {
-                        ping_ms: 9 + name.bytes().map(u16::from).sum::<u16>() % 90,
-                        loss_out: 0,
-                        loss_in: Some(loss),
-                    };
-                    dummy.say(&ToServer::Quality(quality)).await.unwrap();
-                }
+                dummy.say(&ToServer::Country(Country::new(country))).await.unwrap();
+                let quality = Quality {
+                    ping_ms: 9 + name.bytes().map(u16::from).sum::<u16>() % 90,
+                    loss_out: 0,
+                    loss_in: Some(loss),
+                };
+                dummy.say(&ToServer::Quality(quality)).await.unwrap();
                 let status = Status { in_game, microphone_muted: name == "Tanaka", ..Status::default() };
                 dummy.say(&ToServer::Status(status)).await.unwrap();
+                if name == "Eriksson" {
+                    dummy.say(&ToServer::Admin("boss".into())).await.unwrap();
+                }
                 if in_game {
                     dummy.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
                 }
@@ -146,6 +145,17 @@ fn main() -> eframe::Result {
         s.on_game_message("getPluginVersion:,");
         s.on_game_message("getVOIPServerName:");
     }
+    if matches!(screen.as_str(), "admin" | "ban") {
+        let mut guests = Vec::new();
+        for name in ["Loudmouth", "Gatecrasher with a remarkably long name"] {
+            guests.push(runtime.block_on(Dummy::join(&endpoint().unwrap(), address, name, "")).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        state.lock().become_admin("boss".into());
+        std::thread::sleep(Duration::from_millis(300));
+        state.lock().dismiss(guests[0].id, true, "Played music on the command net for half an hour".into());
+        state.lock().dismiss(guests[1].id, true, String::new());
+    }
     if screen == "trouble" {
         *update.lock() = Progress::Ready(acre_update::Version::parse("9.8.7").unwrap());
         let mut s = state.lock();
@@ -165,7 +175,8 @@ fn main() -> eframe::Result {
 
     let size = match screen.as_str() {
         "setup" => [280.0, 300.0],
-        "settings" | "strict" => [420.0, 1000.0], // all of them
+        "admin" => [420.0, 1130.0],
+        "settings" | "strict" => [420.0, 1010.0], // all of them
         _ => [420.0, 620.0],
     };
     let mut show: Box<dyn FnMut(&mut egui::Ui)> = if screen == "setup" {
@@ -175,7 +186,10 @@ fn main() -> eframe::Result {
         Box::new(move |ui| window.show(ui))
     } else {
         let mut app = App::new("nothing.exe".into(), state, network, update);
-        if matches!(screen.as_str(), "settings" | "strict") {
+        if screen == "ban" {
+            app.ask_to_dismiss(1, "Silva".into(), true);
+        }
+        if matches!(screen.as_str(), "settings" | "strict" | "admin") {
             app.toggle_settings();
         }
         Box::new(move |ui| app.show(ui))

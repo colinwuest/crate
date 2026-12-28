@@ -21,6 +21,7 @@ pub const MAX_MESSAGE: usize = 256 * 1024;
 /// Largest message to a server. It has to set memory aside before it knows who is there.
 pub const MAX_REQUEST: usize = 4096;
 pub const MAX_NAME: usize = 40;
+pub const MAX_REASON: usize = 200;
 pub const MAX_PLUGIN_TEXT: usize = 1024;
 /// The one refusal worth waiting out.
 pub const FULL: &str = "The server is full.";
@@ -51,6 +52,41 @@ pub struct User {
     pub name: String,
     pub channel: u16,
     pub status: Status,
+    pub admin: bool,
+}
+
+/// Stands for a part of a PC, without telling what it is. Differs from server to server.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MachineId(pub [u8; 32]);
+
+/// As text, which is also how it gets into a file.
+impl Serialize for MachineId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    }
+}
+
+impl<'de> Deserialize<'de> for MachineId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        let mut id = [0; 32];
+        if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(serde::de::Error::custom("not the id of a PC"));
+        }
+        id.iter_mut().enumerate().for_each(|(i, b)| *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap());
+        Ok(Self(id))
+    }
+}
+
+/// Somebody who may not come in.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Ban {
+    pub number: u32,
+    pub name: String,
+    pub by: String,
+    pub reason: String,
+    /// Year, month and day.
+    pub date: String,
 }
 
 /// ISO 3166 code of a country, in capitals.
@@ -114,6 +150,8 @@ pub struct Rules {
     pub voice_bits: u32,
     /// Whether that is allowed, or everyone has to push to talk.
     pub voice_activation: bool,
+    /// Whether there is a password to become an administrator with.
+    pub administrators: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -123,6 +161,8 @@ pub enum ToServer {
         version: u16,
         name: String,
         password: String,
+        /// Of which PC this is. Any one of them is enough to recognise it.
+        machines: Vec<MachineId>,
     },
     Join {
         channel: u16,
@@ -133,6 +173,19 @@ pub enum ToServer {
     Plugin(String),
     Country(Option<Country>),
     Quality(Quality),
+    /// Asks to become an administrator, with the password for that.
+    Admin(String),
+    // Only from administrators:
+    Kick {
+        id: u16,
+        reason: String,
+    },
+    Ban {
+        id: u16,
+        reason: String,
+    },
+    /// By its number.
+    LiftBan(u32),
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -163,6 +216,12 @@ pub enum ToClient {
     },
     Notice(String),
     People(Vec<Person>),
+    /// Somebody has become an administrator.
+    Admin(u16),
+    /// All of them, to administrators only.
+    Bans(Vec<Ban>),
+    /// Why one has to leave.
+    Dismissed(String),
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Bytes {
@@ -186,7 +245,7 @@ pub async fn receive_hello(stream: &mut quinn::RecvStream) -> Result<Option<ToSe
 fn decode_hello(body: &[u8]) -> Result<ToServer> {
     match postcard::take_from_bytes::<(u8, u16)>(body) {
         Ok(((0, version), _)) if version != VERSION => {
-            Ok(ToServer::Hello { version, name: String::new(), password: String::new() })
+            Ok(ToServer::Hello { version, name: String::new(), password: String::new(), machines: vec![] })
         }
         _ => decode(body),
     }
@@ -261,9 +320,14 @@ fn is_invisible(c: char) -> bool {
 
 /// Makes a user-supplied name fit for display.
 pub fn tidy_name(name: &str) -> String {
+    tidy(name, MAX_NAME)
+}
+
+/// The same for any other short text.
+pub fn tidy(name: &str, most: usize) -> String {
     // Other kinds of space, and several in a row, look like one.
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name: String = name.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(MAX_NAME).collect();
+    let name: String = name.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(most).collect();
     name.trim().to_owned()
 }
 
@@ -276,7 +340,12 @@ mod tests {
         // As sent by CRATE 0.1.3.
         let early = b"\x00\x01\x03Ann\x06sesame\x02";
         assert!(matches!(decode_hello(early).unwrap(), ToServer::Hello { version: 1, .. }));
-        let hello = ToServer::Hello { version: VERSION, name: "Ann".into(), password: "sesame".into() };
+        let hello = ToServer::Hello {
+            version: VERSION,
+            name: "Ann".into(),
+            password: "sesame".into(),
+            machines: vec![MachineId([7; 32])],
+        };
         assert_eq!(decode_hello(&encode(&hello)[4..]).unwrap(), hello);
         let refusal = encode(&ToClient::Refused("no".into()));
         assert_eq!(refusal[4..], *b"\x00\x02no", "every version has to understand this one");
@@ -308,6 +377,16 @@ mod tests {
         }
         assert_eq!(tidy_name("\u{200b}\u{2800} \n"), "");
         assert_eq!(tidy_name(&"x".repeat(1000)).len(), MAX_NAME);
+    }
+
+    #[test]
+    fn machine_ids_are_checked() {
+        let id = MachineId(std::array::from_fn(|i| i as u8 * 8));
+        let bytes = postcard::to_stdvec(&id).unwrap();
+        assert_eq!(decode::<MachineId>(&bytes).unwrap(), id);
+        for bad in ["", &"g".repeat(64), &"é".repeat(32)] {
+            assert!(decode::<MachineId>(&postcard::to_stdvec(bad).unwrap()).is_err());
+        }
     }
 
     #[test]

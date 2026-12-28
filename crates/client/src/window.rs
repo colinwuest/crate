@@ -8,7 +8,7 @@ use crate::stats::Report;
 use crate::theme::{self, big_button, card, look, switch, Icon};
 use crate::update::{self, Progress};
 use crate::{audio, keys};
-use acre_proto::{Channel, Country, Grade, Person, Quality, User};
+use acre_proto::{Ban, Channel, Country, Grade, Person, Quality, User};
 use eframe::egui::{self, pos2, vec2, Align, Color32, FontId, Layout, Rect, RichText, Role, Sense, WidgetInfo};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -30,12 +30,22 @@ pub struct App {
     settings_open: bool,
     choosing: Option<Key>,
     password_for: Option<(Channel, String)>,
+    dismissing: Option<Dismissal>,
+    admin_password: String,
     /// Microphones, speakers.
     devices: [Vec<(String, String)>; 2],
     flags: Option<egui::TextureHandle>,
     logo: Option<egui::TextureHandle>,
     /// Of the window, as last set.
     title: String,
+}
+
+/// Somebody about to be kicked or banned.
+struct Dismissal {
+    id: u16,
+    name: String,
+    ban: bool,
+    reason: String,
 }
 
 /// Somebody in the list, and whether they are talking.
@@ -66,6 +76,9 @@ struct View {
     /// The one in effect, and whether there is a choice.
     activation: Activation,
     voice_activation: bool,
+    /// Whether we are an administrator, if that is possible here, and who is banned.
+    admin: Option<bool>,
+    bans: Vec<Ban>,
 }
 
 impl App {
@@ -79,6 +92,8 @@ impl App {
             settings_open: false,
             choosing: None,
             password_for: None,
+            dismissing: None,
+            admin_password: String::new(),
             devices: Default::default(),
             flags: None,
             logo: None,
@@ -112,6 +127,8 @@ impl App {
             drops: s.drops,
             activation: s.activation(),
             voice_activation: s.voice_activation || s.online().is_none(),
+            admin: s.online().filter(|o| o.administrators).map(|o| o.am_admin()),
+            bans: s.online().map_or(Vec::new(), |o| o.bans.clone()),
             problems: s.problems.iter().map(|(k, v)| (*k, v.clone())).collect(),
             warning: s.warning.as_ref().filter(|w| w.1.elapsed() < WARNING).map(|w| w.0.clone()),
         };
@@ -155,7 +172,7 @@ impl App {
         if let Some(warning) = &v.warning {
             card(ui, Some(look.yellow), |ui| {
                 ui.horizontal(|ui| {
-                    let room = ui.available_width() - 56.0;
+                    let room = ui.available_width() - 34.0 - ui.spacing().item_spacing.x;
                     ui.vertical(|ui| {
                         ui.set_width(room);
                         ui.add(egui::Label::new(RichText::new(warning).color(look.yellow)).wrap());
@@ -227,7 +244,9 @@ impl App {
             ui.add(egui::Spinner::new().size(24.0).color(look(ui).accent));
             ui.add_space(10.0);
             let wide = vec2(140.0, 34.0);
-            if v.retry_in.is_some() && ui.add(theme::primary(ui, "Now").min_size(wide)).clicked() {
+            // Its place stays, or the other would jump away when an attempt ends.
+            let now = theme::primary(ui, "Now").min_size(wide);
+            if ui.add_visible(v.retry_in.is_some(), now).clicked() {
                 self.network.connect();
             }
             if ui.add(egui::Button::new("Cancel").min_size(wide)).clicked() {
@@ -259,7 +278,7 @@ impl App {
                             }
                         }
                         for row in people {
-                            self.person(ui, c, row, row.user.id == *me);
+                            self.person(ui, c, row, row.user.id == *me, v.admin == Some(true));
                         }
                     });
                 }
@@ -267,7 +286,7 @@ impl App {
         }
     }
 
-    fn person(&mut self, ui: &mut egui::Ui, c: &mut Config, row: &Row, me: bool) {
+    fn person(&mut self, ui: &mut egui::Ui, c: &mut Config, row: &Row, me: bool, admin: bool) {
         let Row { user, talking, person } = row;
         let look = look(ui);
         let (rect, whole) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
@@ -310,6 +329,9 @@ impl App {
             if c.people.get(&user.name) == Some(&0.0) {
                 place(ui, Some((Icon::Sound, look.yellow, true, "silenced by you")));
             }
+            if user.admin {
+                place(ui, Some((Icon::Shield, look.weak, false, "administrator")));
+            }
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
@@ -325,7 +347,7 @@ impl App {
                 }
                 let label = ui.add(egui::Label::new(name).selectable(false).truncate());
                 if !me {
-                    label.on_hover_text("Right-click for volume");
+                    label.on_hover_text(if admin { "Right-click for more" } else { "Right-click for volume" });
                 }
             });
         });
@@ -339,6 +361,15 @@ impl App {
                 if ui.button("Reset").clicked() {
                     c.people.remove(&user.name);
                     ui.close();
+                }
+                if admin {
+                    ui.separator();
+                    for (ban, text) in [(false, "Kick…"), (true, "Ban…")] {
+                        if ui.button(text).clicked() {
+                            self.ask_to_dismiss(user.id, user.name.clone(), ban);
+                            ui.close();
+                        }
+                    }
                 }
             });
         }
@@ -511,6 +542,75 @@ impl App {
             };
             ui.label(RichText::new(text).small().weak());
         });
+    }
+
+    fn administration(&mut self, ui: &mut egui::Ui, v: &View) {
+        let Some(admin) = v.admin else { return };
+        section(ui, "Administration", |ui| {
+            if !admin {
+                line(ui, "Password", |ui| {
+                    let ready = !self.admin_password.is_empty();
+                    let clicked = ui.add_enabled(ready, egui::Button::new("Log in")).clicked();
+                    let field = egui::TextEdit::singleline(&mut self.admin_password).password(true);
+                    let field = ui.add(field.desired_width(130.0).margin(vec2(10.0, 5.0)));
+                    field.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Administrator password"));
+                    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if clicked || (enter && ready) {
+                        self.state.lock().become_admin(std::mem::take(&mut self.admin_password));
+                    }
+                });
+                return;
+            }
+            if v.bans.is_empty() {
+                ui.label(RichText::new("Nobody is banned").weak());
+            }
+            for ban in &v.bans {
+                ui.horizontal(|ui| {
+                    let room = ui.available_width() - 34.0 - ui.spacing().item_spacing.x;
+                    ui.vertical(|ui| {
+                        ui.set_width(room);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(egui::Label::new(RichText::new(&ban.name).font(theme::strong(14.0))).truncate());
+                        let text = format!("{}, by {}", ban.date, ban.by);
+                        let why = if ban.reason.is_empty() { text } else { format!("{text}: {}", ban.reason) };
+                        ui.add(egui::Label::new(RichText::new(why).small().weak()).wrap());
+                    });
+                    if theme::icon_button(ui, Icon::Close, "Lift this ban").clicked() {
+                        self.state.lock().lift_ban(ban.number);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Asks whether to kick or ban somebody.
+    pub fn ask_to_dismiss(&mut self, id: u16, name: String, ban: bool) {
+        self.dismissing = Some(Dismissal { id, name, ban, reason: String::new() });
+    }
+
+    fn dismissal(&mut self, ui: &mut egui::Ui) {
+        let Some(mut d) = self.dismissing.take() else { return };
+        let mut keep = true;
+        egui::Modal::new(egui::Id::unique("dismissal")).show(ui.ctx(), |ui| {
+            ui.set_width(260.0);
+            let what = if d.ban { "Ban" } else { "Kick" };
+            ui.add(egui::Label::new(RichText::new(format!("{what} {}?", d.name)).font(theme::strong(15.0))).truncate());
+            let field = egui::TextEdit::singleline(&mut d.reason).hint_text("Reason, if you like");
+            let field = ui.add(field.desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            field.request_focus();
+            if d.ban {
+                ui.label(RichText::new("Applies to this person's PC, under any name.").small().weak());
+            }
+            ui.horizontal(|ui| {
+                if ui.add(theme::primary(ui, what)).clicked() || enter {
+                    self.state.lock().dismiss(d.id, d.ban, std::mem::take(&mut d.reason));
+                    keep = false;
+                }
+                keep &= !ui.button("Cancel").clicked();
+            });
+        });
+        self.dismissing = keep.then_some(d);
     }
 
     fn device(&self, ui: &mut egui::Ui, label: &str, kind: usize, choice: &mut Option<String>) {
@@ -765,6 +865,7 @@ impl App {
                 if self.settings_open {
                     ui.label(theme::heading("Settings"));
                     self.settings(ui, &mut config, &view);
+                    self.administration(ui, &view);
                 } else if view.online.is_some() {
                     self.channels(ui, &mut config, &view);
                 } else if view.offline {
@@ -797,6 +898,7 @@ impl App {
             });
             self.password_for = keep.then_some((channel, password));
         }
+        self.dismissal(ui);
         if config != before {
             self.store(&config);
         }

@@ -10,7 +10,7 @@ use acre_client::update::{Progress, Status as Update};
 use acre_client::window::App;
 use acre_client::{install, setup};
 use acre_dummy::{endpoint, Dummy};
-use acre_proto::{Country, Quality, Status, ToServer, Voice};
+use acre_proto::{Country, Quality, Status, ToClient, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
 use acre_update::Version;
 use eframe::egui;
@@ -806,4 +806,88 @@ fn warnings_leave_room_for_the_rest() {
     let (ok, field) = (ann.window.get_by_label("OK").rect(), ann.window.get_by_label("Connect").rect());
     assert!(text.height() > 30.0 && text.height() < 100.0 && text.right() < ok.left(), "{text:?} {ok:?}");
     assert!(field.top() > text.bottom() && field.bottom() < 700.0, "{field:?}");
+}
+
+#[test]
+fn administrators_kick_and_ban() {
+    let runtime = Runtime::new().unwrap();
+    let mut channels = named(&[("Lobby", ""), ("Training", ""), ("Pilots", "")]);
+    channels[1].symbol = "🎓".into();
+    channels[2].inside = "Training".into();
+    let config = acre_server::Config { admin_password: "boss".into(), channels, ..rules() };
+    let (server, _stop) = run(&runtime, config);
+    let [mut bob, mut eve, mut cat] = ["Bob", "Eve", "Cat"].map(|n| join(&runtime, server, n));
+    let mut ann = Robot::new(Config {
+        name: "Ann".into(),
+        server: server.to_string(),
+        password: "sesame".into(),
+        ..Config::default()
+    });
+    ann.click("Connect");
+    ann.wait_for("Cat");
+    assert!(ann.window.get_by_label("Pilots").rect().left() > ann.window.get_by_label("Training").rect().left() + 10.0);
+    ann.window.get_by_label("Bob").click_secondary();
+    ann.look();
+    assert!(ann.sees("Volume of Bob") && !ann.sees("Kick"));
+    ann.window.key_press(egui::Key::Escape);
+    ann.look();
+
+    ann.click("Settings");
+    ann.type_into("Administrator password", "bass");
+    ann.click("Log in");
+    ann.wait_for("Wrong administrator password.");
+    ann.type_into("Administrator password", "boss");
+    ann.window.key_press(egui::Key::Enter);
+    ann.look();
+    ann.wait_for("Nobody is banned");
+    ann.click("Close settings");
+    ann.wait_for("administrator");
+
+    let out = |ann: &mut Robot, who: &str, how: &str| {
+        ann.window.get_by_label(who).click_secondary();
+        ann.look();
+        ann.click(how);
+        assert!(ann.sees(&format!("{} {who}?", how.trim_end_matches('…'))));
+    };
+    let why = |who: &mut Dummy| {
+        let why = who.wait(|m| if let ToClient::Dismissed(why) = m { Some(why.clone()) } else { None });
+        runtime.block_on(why).unwrap()
+    };
+    out(&mut ann, "Bob", "Kick…");
+    ann.click("Cancel");
+    assert!(!ann.sees("Kick Bob?"));
+    out(&mut ann, "Bob", "Kick…");
+    ann.window.get_by_role(egui::accesskit::Role::TextInput).type_text("asleep");
+    ann.look();
+    ann.window.key_press(egui::Key::Enter);
+    ann.look();
+    assert_eq!(why(&mut bob), "Ann kicked you from this server: asleep");
+    assert!(!ann.sees("Kick Bob?"));
+    for who in ["Eve", "Cat"] {
+        out(&mut ann, who, "Ban…");
+        if who == "Eve" {
+            ann.window.get_by_role(egui::accesskit::Role::TextInput).type_text("rude");
+            ann.look();
+        }
+        ann.click("Ban");
+    }
+    assert_eq!(why(&mut eve), "Ann banned you from this server: rude");
+    assert_eq!(why(&mut cat), "Ann banned you from this server.");
+    ann.click("Settings");
+    ann.wait_for("by Ann: rude");
+    ann.window.get_all_by_label("Lift this ban").next().unwrap().click();
+    ann.look();
+    let start = Instant::now();
+    while ann.sees("Cat") {
+        assert!(start.elapsed() < Duration::from_secs(8));
+        ann.window.step();
+    }
+    assert!(ann.sees("Eve"));
+
+    // Administrators are not safe from each other.
+    let mut dan = join(&runtime, server, "Dan");
+    runtime.block_on(dan.say(&ToServer::Admin("boss".into()))).unwrap();
+    let id = ann.state.lock().online().unwrap().id;
+    runtime.block_on(dan.say(&ToServer::Kick { id, reason: String::new() })).unwrap();
+    ann.wait_for("Dan kicked you from this server.");
 }

@@ -63,6 +63,9 @@ fn run(folder: &Path) -> Result<ExitCode> {
     if config.password.is_empty() {
         println!("Warning: no password set; anyone who finds this server can join.");
     }
+    if !config.admin_password.is_empty() && config.admin_password == config.password {
+        println!("Warning: the passwords are the same; everyone who can join can become an administrator.");
+    }
     println!("{}", title(Version::current()));
     let updater = Updater::new(folder)?.filter(|_| config.check_for_updates).map(Arc::new);
     let runtime = tokio::runtime::Runtime::new()?;
@@ -89,6 +92,7 @@ async fn serve(folder: &Path, config: Config, updater: Option<Arc<Updater>>) -> 
             result => break result?,
         }
     };
+    server.keep_bans_in(folder)?;
     println!("Listening on UDP {}", server.local_addr()?);
     let watch = server.watch();
     let newer = async {

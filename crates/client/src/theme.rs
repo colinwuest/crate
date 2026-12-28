@@ -191,6 +191,7 @@ pub enum Icon {
     Up,
     Down,
     Close,
+    Shield,
 }
 
 /// Drawn, as not every Windows has the same symbols in its typefaces.
@@ -285,6 +286,12 @@ pub fn icon(p: &Painter, icon: Icon, center: egui::Pos2, color: Color32, crossed
         Icon::Close => {
             p.line_segment([at(-4.0, -4.0), at(4.0, 4.0)], pen);
             p.line_segment([at(-4.0, 4.0), at(4.0, -4.0)], pen);
+        }
+        Icon::Shield => {
+            let half = [(0.0, -7.0), (5.5, -5.0), (5.5, 0.0), (3.8, 4.0), (0.0, 7.0)];
+            let other = half[1..4].iter().rev().map(|(x, y)| (-x, *y));
+            let points = half.into_iter().chain(other).map(|(x, y)| at(x, y)).collect();
+            p.add(Shape::convex_polygon(points, color, Stroke::NONE));
         }
     }
     if crossed {

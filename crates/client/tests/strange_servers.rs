@@ -4,7 +4,7 @@
 use acre_client::codec::{Encoder, PACKET};
 use acre_client::config::Config;
 use acre_client::net::Network;
-use acre_client::state::{Shared, State};
+use acre_client::state::{Link, Shared, State};
 use acre_core::FRAME;
 use acre_dummy::imposter;
 use acre_proto::*;
@@ -29,7 +29,7 @@ fn until(what: &str, limit: u64, mut there: impl FnMut() -> bool) {
 }
 
 fn user(id: u16, channel: u16) -> User {
-    User { id, name: format!("User {id}"), channel, status: Status::default() }
+    User { id, name: format!("User {id}"), channel, status: Status::default(), admin: false }
 }
 
 fn welcome(users: Vec<User>) -> ToClient {
@@ -37,7 +37,7 @@ fn welcome(users: Vec<User>) -> ToClient {
     ToClient::Welcome {
         id: 1,
         server: "Strange".into(),
-        rules: Rules { voice_bits: 64_000, voice_activation: true },
+        rules: Rules { voice_bits: 64_000, voice_activation: true, administrators: false },
         channels: vec![channel(0, "ACRE"), channel(1, "Lobby")],
         users,
         people: vec![],
@@ -50,12 +50,14 @@ fn every_way_not_to_get_in_is_explained() {
     let _guard = runtime.enter();
     let answer = |message: &ToClient| Some(encode(message).to_vec());
     let short = Duration::from_millis(100);
+    let out = [encode(&welcome(vec![user(1, 0)])), encode(&ToClient::Dismissed("Ben kicked you".into()))].concat();
     // Takes what it is sent, and that is all.
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let cases = [
         (imposter(None, vec![], short).unwrap(), "connecting to 127.0.0.1"),
         (imposter(answer(&ToClient::Left(3)), vec![], short).unwrap(), "unexpected greeting from"),
         (imposter(answer(&welcome(vec![user(1, 0)])), vec![], short).unwrap(), "the server closed the connection"),
+        (imposter(Some(out), vec![], Duration::from_secs(60)).unwrap(), "Ben kicked you"),
         (silent.local_addr().unwrap(), "no answer from 127.0.0.1"),
     ];
     let clients = cases.map(|(server, expected)| (connect(server), expected));
@@ -64,6 +66,9 @@ fn every_way_not_to_get_in_is_explained() {
         let there = || state.lock().problems.get("connection").is_some_and(|p| p.contains(expected));
         until(expected, 15, there);
     }
+    // Whoever was kicked is not back at once.
+    let kicked = clients[3].0 .0.lock();
+    assert!(matches!(kicked.link, Link::Offline) && kicked.retry_at.is_none());
 }
 
 #[test]
@@ -79,6 +84,7 @@ fn news_that_make_no_sense_do_no_harm() {
         ToClient::Moved { id: 98, channel: 0 },
         ToClient::Status { id: 97, status: Status::default() },
         ToClient::Joined(user(8, 1)),
+        ToClient::Admin(96),
         ToClient::Plugin { from: 5, text: "ext_remoteStopSpeaking:5,2:5,".into() },
         ToClient::Notice("the end".into()),
     ];

@@ -206,6 +206,7 @@ fn serve(runtime: &tokio::runtime::Runtime, listen: SocketAddr, identity: &Ident
         listen,
         password: "sesame".into(),
         voice_kbps: 48,
+        admin_password: "boss".into(),
         channels: vec![channel("Lobby", ""), channel("ACRE", ""), channel("ACRE Test Range", "range")],
         ..Default::default()
     };
@@ -352,6 +353,9 @@ fn a_session() {
     bob_game.send("localMute:0");
 
     // The server restarts; everyone finds their way back to the mission.
+    let admin = |p: &Player| p.state.lock().online().is_some_and(|o| o.am_admin()).then_some(());
+    alice.state.lock().become_admin("boss".into());
+    wait_for("the administrator", || admin(&alice));
     server.stop(&runtime);
     wait_for("loss of connection", || {
         (alice.state.lock().online().is_none() && bob.state.lock().online().is_none()).then_some(())
@@ -364,6 +368,8 @@ fn a_session() {
         std::thread::sleep(Duration::from_millis(50));
         (there(&alice) && there(&bob)).then_some(())
     });
+
+    wait_for("the administrator again", || admin(&alice));
 
     // The mission is over. The games just fall silent, and while people choose their slots
     // for the next one, everybody hears everybody.

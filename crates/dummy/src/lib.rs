@@ -89,10 +89,21 @@ pub struct Dummy {
 }
 
 impl Dummy {
+    /// From a PC of their own.
     pub async fn join(from: &Endpoint, server: SocketAddr, name: &str, password: &str) -> Result<Self> {
+        Self::join_from_pc(from, server, name, password, vec![machine(name)]).await
+    }
+
+    pub async fn join_from_pc(
+        from: &Endpoint,
+        server: SocketAddr,
+        name: &str,
+        password: &str,
+        machines: Vec<MachineId>,
+    ) -> Result<Self> {
         let connection = from.connect(server, TLS_NAME)?.await?;
         let (mut send, mut incoming) = connection.open_bi().await?;
-        send.write_all(&greeting(name, password)).await?;
+        send.write_all(&greeting(name, password, machines)).await?;
         let answer = receive(&mut incoming, MAX_MESSAGE).await?.context("no answer")?;
         match answer {
             ToClient::Welcome { id, rules, channels, users, people, .. } => {
@@ -161,8 +172,13 @@ pub fn imposter(answer: Option<Vec<u8>>, datagrams: Vec<bytes::Bytes>, lasting: 
     Ok(address)
 }
 
-pub fn greeting(name: &str, password: &str) -> Vec<u8> {
-    encode(&ToServer::Hello { version: VERSION, name: name.into(), password: password.into() }).to_vec()
+pub fn greeting(name: &str, password: &str, machines: Vec<MachineId>) -> Vec<u8> {
+    encode(&ToServer::Hello { version: VERSION, name: name.into(), password: password.into(), machines }).to_vec()
+}
+
+/// Different for each name.
+pub fn machine(name: &str) -> MachineId {
+    MachineId(ring::digest::digest(&ring::digest::SHA256, name.as_bytes()).as_ref().try_into().unwrap())
 }
 
 /// A stand-in for GitHub on this computer: serves files by path, and returns its address.

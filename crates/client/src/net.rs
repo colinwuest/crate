@@ -113,6 +113,7 @@ impl Network {
         s.on_offline(Link::Offline);
         s.retry_at = None;
         s.problems.remove("connection");
+        s.forget_admin_password();
     }
 }
 
@@ -211,7 +212,9 @@ async fn session(state: &Shared) -> Result<()> {
     };
 
     let (mut send, mut incoming) = connection.open_bi().await?;
-    send.write_all(&encode(&ToServer::Hello { version: VERSION, name, password })).await?;
+    let identity = pinned.seen.lock().clone().context("the server did not identify itself")?;
+    let machines = crate::machine::ids(&identity);
+    send.write_all(&encode(&ToServer::Hello { version: VERSION, name, password, machines })).await?;
     let answer = tokio::time::timeout(Duration::from_secs(10), receive::<ToClient>(&mut incoming, MAX_MESSAGE));
     let welcome = match answer.await?? {
         Some(w @ ToClient::Welcome { .. }) => w,
@@ -224,9 +227,8 @@ async fn session(state: &Shared) -> Result<()> {
     {
         let mut s = state.lock();
         if pinned.expected.is_none() {
-            let f = pinned.seen.lock().clone().context("the server did not identify itself")?;
-            s.notice(format!("First connection to {server}; its identity {}… is now remembered.", &f[..16]));
-            s.config.known_servers.insert(server, f);
+            s.notice(format!("First connection to {server}; its identity {}… is now remembered.", &identity[..16]));
+            s.config.known_servers.insert(server, identity);
             s.save_config();
         }
         s.problems.remove("connection");
@@ -237,6 +239,9 @@ async fn session(state: &Shared) -> Result<()> {
         r = talk(queue, send) => r,
         r = async {
             while let Some(m) = receive::<ToClient>(&mut incoming, MAX_MESSAGE).await? {
+                if let ToClient::Dismissed(why) = m {
+                    bail!(Final(why));
+                }
                 state.lock().on_server_message(m);
             }
             anyhow::Ok(())

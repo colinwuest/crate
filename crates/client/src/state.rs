@@ -6,7 +6,7 @@ use crate::config::{Activation, Config};
 use crate::jitter::Stream;
 use crate::stats::{Report, Stats, Totals};
 use acre_core::{channel, Action, Engine, Whereabouts, FRAME};
-use acre_proto::{Channel, Country, Person, Quality, Status, ToClient, ToServer, User, Voice};
+use acre_proto::{Ban, Channel, Country, Person, Quality, Status, ToClient, ToServer, User, Voice};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -26,6 +26,10 @@ pub struct Online {
     stats: Stats,
     /// Country and connection of everyone, as far as told.
     people: HashMap<u16, Person>,
+    /// Whether one can become an administrator here.
+    pub administrators: bool,
+    /// Only administrators get these.
+    pub bans: Vec<Ban>,
     told_country: Option<Country>,
     told_quality: Option<(Quality, Instant)>,
     /// Voice from people who have since left, so that totals never shrink.
@@ -59,6 +63,10 @@ impl Online {
             self.told_quality = Some((quality, Instant::now()));
             let _ = self.outbox.send(ToServer::Quality(quality));
         }
+    }
+
+    pub fn am_admin(&self) -> bool {
+        self.users.get(&self.id).is_some_and(|u| u.admin)
     }
 
     pub fn my_channel(&self) -> u16 {
@@ -114,6 +122,10 @@ pub struct State {
     pub drops: u32,
     /// Last channel and its password, for reconnecting.
     last_channel: Option<(String, String)>,
+    /// For the server we are on: one that was right, to use again after a connection
+    /// dropped, and one it has not answered yet. Neither is written to disk.
+    admin_password: Option<String>,
+    tried_password: Option<String>,
     mix: Vec<i16>,
 }
 
@@ -154,6 +166,8 @@ impl State {
             retry_at: None,
             drops: 0,
             last_channel: None,
+            admin_password: None,
+            tried_password: None,
             mix: Vec::new(),
         }
     }
@@ -339,6 +353,24 @@ impl State {
         id.is_some()
     }
 
+    pub fn become_admin(&mut self, password: String) {
+        self.tried_password = Some(password.clone());
+        self.send(ToServer::Admin(password));
+    }
+
+    pub fn forget_admin_password(&mut self) {
+        (self.admin_password, self.tried_password) = (None, None);
+    }
+
+    /// Kicks somebody, or also bans them. Only for administrators, like the next.
+    pub fn dismiss(&mut self, id: u16, ban: bool, reason: String) {
+        self.send(if ban { ToServer::Ban { id, reason } } else { ToServer::Kick { id, reason } });
+    }
+
+    pub fn lift_ban(&mut self, number: u32) {
+        self.send(ToServer::LiftBan(number));
+    }
+
     pub fn set_muted(&mut self, microphone: bool, sound: bool) {
         if sound != self.sound_muted {
             // The server sends no voice meanwhile; that must not count as loss.
@@ -365,6 +397,8 @@ impl State {
             connection,
             stats: Stats::default(),
             people: people.into_iter().map(|p| (p.id, p)).collect(),
+            administrators: rules.administrators,
+            bans: Vec::new(),
             told_country: None,
             told_quality: None,
             departed: (0, 0),
@@ -376,6 +410,9 @@ impl State {
         self.retry_at = None;
         self.engine.on_voice_connected(id);
         self.settle();
+        if let Some(password) = self.admin_password.take() {
+            self.become_admin(password);
+        }
         let returned = back.is_some_and(|(name, password)| self.join_named(&name, password));
         if !returned && self.engine.game_connected() {
             self.join_game_channel();
@@ -459,7 +496,16 @@ impl State {
             }
             ToClient::Plugin { from, text } => self.on_peer_message(from, text),
             ToClient::Notice(text) => self.warn(text),
-            ToClient::Welcome { .. } | ToClient::Refused(_) => {}
+            ToClient::Admin(id) => {
+                if let Some(u) = o.users.get_mut(&id) {
+                    u.admin = true;
+                }
+                if id == me {
+                    self.admin_password = self.tried_password.take();
+                }
+            }
+            ToClient::Bans(bans) => o.bans = bans,
+            ToClient::Welcome { .. } | ToClient::Refused(_) | ToClient::Dismissed(_) => {}
         }
         self.settle();
     }

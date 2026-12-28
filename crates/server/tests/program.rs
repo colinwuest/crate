@@ -50,6 +50,16 @@ async fn starts_serves_and_says_goodbye() {
     assert!(lines.any(|l| l == "Shutting down"));
     assert!(folder.join("server-cert.der").exists());
 
+    // Two passwords that are one are no protection.
+    std::fs::write(folder.join("server.toml"), "listen = \"127.0.0.1:0\"\npassword = \"x\"\nadmin_password = \"x\"")
+        .unwrap();
+    let mut child = start(&folder);
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+    assert!(lines.next().unwrap().contains("everyone who can join can become an administrator"));
+    assert!(lines.any(|l| l.starts_with("Listening")));
+    stop(&child);
+    child.wait().unwrap();
+
     // A mistake in the settings is explained.
     std::fs::write(folder.join("server.toml"), "listne = 5").unwrap();
     let output = start(&folder).wait_with_output().unwrap();

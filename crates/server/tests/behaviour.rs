@@ -1,6 +1,6 @@
 //! The server as clients see it: ones that behave, and ones that do not.
 
-use acre_dummy::{endpoint, endpoint_at, greeting, Dummy};
+use acre_dummy::{endpoint, endpoint_at, greeting, machine, Dummy};
 use acre_proto::*;
 use acre_server::{ChannelConfig, Config, Identity, Server};
 use std::net::SocketAddr;
@@ -235,7 +235,7 @@ async fn nonsense_ends_the_connection() {
     let server = start(config());
     let mut ann = join(server, "Ann").await;
     let hello = |body: &[u8], claimed: u32| [&claimed.to_le_bytes(), body].concat();
-    let long_name = greeting(&"x".repeat(MAX_REQUEST), "sesame");
+    let long_name = greeting(&"x".repeat(MAX_REQUEST), "sesame", vec![machine("x")]);
     let cases = [
         hello(&[], u32::MAX),
         hello(&[], MAX_REQUEST as u32 + 1),
@@ -251,7 +251,7 @@ async fn nonsense_ends_the_connection() {
         tokio::time::timeout(Duration::from_secs(2), connection.closed()).await.expect("it was tolerated");
     }
     // Once inside, too.
-    for bytes in [greeting("Eve", "sesame"), hello(&[250; 40], 40), hello(&[], 1 << 20)] {
+    for bytes in [greeting("Eve", "sesame", vec![machine("Eve")]), hello(&[250; 40], 40), hello(&[], 1 << 20)] {
         let mut eve = join(server, "Eve").await;
         let _ = eve.send.write_all(&bytes).await;
         tokio::time::timeout(Duration::from_secs(2), eve.connection.closed()).await.expect("it was tolerated");
@@ -454,4 +454,126 @@ async fn the_server_can_insist_on_push_to_talk() {
     let strict: Config =
         toml::from_str("password = \"sesame\"\nvoice_activation = false\nlisten = \"127.0.0.1:0\"").unwrap();
     assert!(!join(start(strict), "Ann").await.rules.voice_activation);
+}
+
+async fn told(who: &mut Dummy) -> String {
+    who.wait(|m| if let ToClient::Notice(n) = m { Some(n.clone()) } else { None }).await.unwrap()
+}
+
+async fn banned(who: &mut Dummy) -> Vec<Ban> {
+    who.wait(|m| if let ToClient::Bans(b) = m { Some(b.clone()) } else { None }).await.unwrap()
+}
+
+async fn dismissed(who: &mut Dummy) -> String {
+    who.wait(|m| if let ToClient::Dismissed(why) = m { Some(why.clone()) } else { None }).await.unwrap()
+}
+
+async fn left(who: &mut Dummy, whom: u16) {
+    who.wait(|m| (*m == ToClient::Left(whom)).then_some(())).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn administrators_have_a_password() {
+    let server = start(Config { admin_password: "boss".into(), ..config() });
+    let mut ann = join(server, "Ann").await;
+    assert!(ann.rules.administrators);
+    let elsewhere = endpoint_at([127, 0, 0, 2].into()).unwrap();
+    let mut eve = Dummy::join(&elsewhere, server, "Eve", "sesame").await.unwrap();
+    for _ in 0..5 {
+        eve.say(&ToServer::Admin("sesame".into())).await.unwrap();
+        assert_eq!(told(&mut eve).await, "Wrong administrator password.");
+    }
+    eve.say(&ToServer::Admin("boss".into())).await.unwrap();
+    assert_eq!(told(&mut eve).await, "Too many wrong passwords. Wait a minute.");
+
+    // Without it, nothing happens.
+    for nothing in [
+        ToServer::Kick { id: ann.id, reason: String::new() },
+        ToServer::Ban { id: ann.id, reason: String::new() },
+        ToServer::LiftBan(1),
+    ] {
+        eve.say(&nothing).await.unwrap();
+    }
+    ann.say(&ToServer::Admin("boss".into())).await.unwrap();
+    assert_eq!(banned(&mut ann).await, []);
+    let id = ann.id;
+    eve.wait(|m| (*m == ToClient::Admin(id)).then_some(())).await.unwrap();
+    let late = join(server, "Late").await;
+    assert_eq!(late.users.iter().filter(|u| u.admin).map(|u| u.id).collect::<Vec<_>>(), [id]);
+
+    let mut nobody = join(start(config()), "Bob").await;
+    assert!(!nobody.rules.administrators);
+    nobody.say(&ToServer::Admin(String::new())).await.unwrap();
+    assert_eq!(told(&mut nobody).await, "This server has no administrators.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kicks_and_bans() {
+    let folder = std::env::temp_dir().join(format!("crate-behaviour-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let server = Server::bind(Config { admin_password: "boss".into(), ..config() }, &Identity::generate().unwrap());
+    let server = server.unwrap();
+    server.keep_bans_in(&folder).unwrap();
+    let address = server.local_addr().unwrap();
+    tokio::spawn(server.serve(std::future::pending()));
+    let from_pc = |name: &'static str, pc: Vec<MachineId>| async move {
+        Dummy::join_from_pc(&endpoint().unwrap(), address, name, "sesame", pc).await
+    };
+    let (mut ann, mut bob) = (join(address, "Ann").await, join(address, "Bob").await);
+    let mut cat = join(address, "Cat").await;
+    ann.say(&ToServer::Admin("boss".into())).await.unwrap();
+    banned(&mut ann).await;
+
+    // Not oneself, nor whom nobody knows.
+    for id in [ann.id, 999] {
+        ann.say(&ToServer::Kick { id, reason: String::new() }).await.unwrap();
+    }
+    ann.say(&ToServer::Ban { id: 999, reason: String::new() }).await.unwrap();
+    ann.say(&ToServer::Kick { id: bob.id, reason: " too\u{202e} loud ".into() }).await.unwrap();
+    assert_eq!(dismissed(&mut bob).await, "Ann kicked you from this server: too loud");
+    left(&mut cat, bob.id).await;
+    // Whoever does not leave is made to. Meanwhile nobody listens to them.
+    bob.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
+    bob.connection.send_datagram(packet(0, 50)).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), bob.connection.closed()).await.unwrap();
+
+    // They can come back, unless banned: then nobody can from that PC.
+    let pc = |others: &[&str]| ["Bob"].iter().chain(others).map(|n| machine(n)).collect::<Vec<_>>();
+    let mut bob = from_pc("Bob", pc(&["windows"])).await.unwrap();
+    let mut double = from_pc("Double", pc(&[])).await.unwrap();
+    ann.say(&ToServer::Ban { id: bob.id, reason: "still loud".into() }).await.unwrap();
+    for who in [&mut bob, &mut double] {
+        assert_eq!(dismissed(who).await, "Ann banned you from this server: still loud");
+        who.connection.close(0u32.into(), b"");
+    }
+    let list = banned(&mut ann).await;
+    assert_eq!((list.len(), list[0].name.as_str(), list[0].by.as_str()), (1, "Bob", "Ann"));
+    for pc in [pc(&[]), vec![machine("new board"), machine("windows")]] {
+        let refused = from_pc("Rob", pc).await.err().unwrap().to_string();
+        assert_eq!(refused, "refused: You are banned from this server: still loud");
+    }
+    let unknown = from_pc("Rob", vec![]).await.err().unwrap().to_string();
+    assert!(unknown.contains("does not say which PC"), "{unknown}");
+
+    // Leaving quickly does not help.
+    cat.connection.close(0u32.into(), b"");
+    left(&mut ann, cat.id).await;
+    ann.say(&ToServer::Ban { id: cat.id, reason: String::new() }).await.unwrap();
+    assert_eq!(banned(&mut ann).await[0].name, "Cat");
+    assert_eq!(refusal(address, "Cat", "sesame").await, "refused: You are banned from this server.");
+    assert!(std::fs::read_to_string(folder.join("bans.toml")).unwrap().contains("still loud"));
+
+    let own = from_pc("Second", vec![machine("Ann")]).await.unwrap();
+    ann.say(&ToServer::Ban { id: own.id, reason: String::new() }).await.unwrap();
+    assert_eq!(told(&mut ann).await, "That is the PC you are using yourself.");
+
+    for _ in 0..2 {
+        ann.say(&ToServer::LiftBan(list[0].number)).await.unwrap();
+        assert_eq!(banned(&mut ann).await.len(), 1);
+    }
+    from_pc("Bob", pc(&[])).await.unwrap();
+
+    std::fs::remove_dir_all(&folder).unwrap();
+    ann.say(&ToServer::Ban { id: own.id + 1, reason: String::new() }).await.unwrap();
+    assert!(told(&mut ann).await.contains("could not save"));
 }

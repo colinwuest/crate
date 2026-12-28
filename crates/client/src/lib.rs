@@ -11,6 +11,8 @@ pub mod install;
 pub mod jitter;
 pub mod keys;
 pub mod leveler;
+#[cfg(windows)]
+pub mod machine;
 pub mod microphone;
 pub mod net;
 #[cfg(windows)]

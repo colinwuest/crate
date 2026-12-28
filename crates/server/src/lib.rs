@@ -1,17 +1,19 @@
 //! The voice server: channels, presence, and relaying voice and ACRE messages.
 
+mod bans;
 mod congestion;
 pub mod update;
 
 use acre_proto::*;
 use acre_update::{Source, Version};
 use anyhow::{bail, Context, Result};
+use bans::{Bans, Entry};
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
 use quinn::{Connection, Endpoint, SendStream};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
@@ -28,6 +30,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Needed to connect; empty for an open server.
     pub password: String,
+    /// Makes those who enter it administrators, who can kick and ban; empty for none.
+    pub admin_password: String,
     pub max_users: usize,
     /// Ask GitHub for new versions. Without this nothing is installed either.
     pub check_for_updates: bool,
@@ -59,6 +63,7 @@ impl Default for Config {
             name: "CRATE".into(),
             listen: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
             password: String::new(),
+            admin_password: String::new(),
             max_users: 128,
             check_for_updates: true,
             automatic_updates: true,
@@ -168,6 +173,7 @@ struct Peer {
     about: Person,
     /// Not everyone has been told `about` yet.
     news: bool,
+    machines: Vec<MachineId>,
     control: mpsc::Sender<Bytes>,
     connection: Connection,
 }
@@ -178,6 +184,9 @@ struct Shared {
     /// And the last id given out.
     peers: RwLock<(BTreeMap<u16, Peer>, u16)>,
     doorman: Mutex<Doorman>,
+    bans: Mutex<Bans>,
+    /// Who left last, as they can still be banned.
+    gone: Mutex<VecDeque<(User, Vec<MachineId>)>>,
 }
 
 impl Shared {
@@ -201,6 +210,29 @@ impl Shared {
                 Self::everyone(peers, &ToClient::People(news));
             }
         }
+    }
+
+    fn administrators(&self, message: &ToClient) {
+        let message = encode(message);
+        self.peers.read().0.values().filter(|p| p.user.admin).for_each(|p| Self::tell(p, &message));
+    }
+
+    /// Forgets somebody who left or, if there is a reason to tell them, has to. In that
+    /// case the connection ends once they know it.
+    fn remove(&self, peers: &mut BTreeMap<u16, Peer>, id: u16, why: Option<String>) {
+        let Some(peer) = peers.remove(&id) else { return };
+        if let Some(why) = why {
+            Self::tell(&peer, &encode(&ToClient::Dismissed(why)));
+            tokio::spawn(async move {
+                // They hang up when they have read it.
+                let _ = tokio::time::timeout(Duration::from_secs(3), peer.connection.closed()).await;
+                peer.connection.close(0u32.into(), b"");
+            });
+        }
+        Self::everyone(peers, &ToClient::Left(id));
+        let mut gone = self.gone.lock();
+        gone.truncate(31);
+        gone.push_front((peer.user, peer.machines));
     }
 
     fn everyone(peers: &BTreeMap<u16, Peer>, message: &ToClient) {
@@ -265,12 +297,20 @@ impl Server {
                 channels,
                 peers: RwLock::new((BTreeMap::new(), 0)),
                 doorman: Default::default(),
+                bans: Default::default(),
+                gone: Default::default(),
             }),
         })
     }
 
     pub fn local_addr(&self) -> Result<SocketAddr> {
         Ok(self.endpoint.local_addr()?)
+    }
+
+    /// Remembers bans in this folder, and enforces those already there.
+    pub fn keep_bans_in(&self, folder: &Path) -> Result<()> {
+        *self.shared.bans.lock() = Bans::load(folder)?;
+        Ok(())
     }
 
     /// To keep an eye on it while it serves.
@@ -364,9 +404,10 @@ struct Doorman {
 struct Visitor {
     /// Connections that have not been let in yet.
     greeting: usize,
-    /// Wrong passwords still allowed, for the server and for channels.
+    /// Wrong passwords still allowed: for the server, for channels, and for administrators.
     logins: Allowance,
     channels: Allowance,
+    admins: Allowance,
 }
 
 impl Default for Doorman {
@@ -385,7 +426,8 @@ impl Doorman {
             v4 => v4,
         };
         if self.visitors.len() >= 1000 {
-            self.visitors.retain(|_, v| v.greeting > 0 || !v.logins.is_full() || !v.channels.is_full());
+            self.visitors
+                .retain(|_, v| v.greeting > 0 || !v.logins.is_full() || !v.channels.is_full() || !v.admins.is_full());
         }
         self.visitors.entry(address).or_insert_with(|| Visitor {
             greeting: 0,
@@ -393,6 +435,7 @@ impl Doorman {
             logins: Allowance::new(0.05, 5.0),
             // More, as missions may try a password by themselves.
             channels: Allowance::new(0.1, 20.0),
+            admins: Allowance::new(0.05, 5.0),
         })
     }
 }
@@ -491,15 +534,18 @@ async fn session(
             Some("Wrong server password.".to_owned())
         }
         Some(ToServer::Hello { name, .. }) if tidy_name(name).is_empty() => Some("Please choose a name.".to_owned()),
+        Some(ToServer::Hello { machines, .. }) if !(1..=8).contains(&machines.len()) => {
+            Some("Your client does not say which PC it runs on.".to_owned())
+        }
         Some(ToServer::Hello { .. }) => None,
         _ => bail!("no greeting"),
     };
-    let Some(ToServer::Hello { name, .. }) = hello else { unreachable!() };
+    let Some(ToServer::Hello { name, machines, .. }) = hello else { unreachable!() };
 
     let (control, outbox) = mpsc::channel::<Bytes>(1024);
     let admitted = match refusal {
         Some(r) => Err(r),
-        None => admit(&shared, &connection, control, tidy_name(&name)),
+        None => admit(&shared, &connection, control, tidy_name(&name), machines),
     };
     let id = match admitted {
         Ok(id) => id,
@@ -541,14 +587,19 @@ async fn session(
         };
         Err(end.into())
     };
-    let result = tokio::select! { r = tell(outbox, send) => r, r = reader => r, r = voice => r };
+    let result = tokio::select! { r = tell(outbox, &mut send) => r, r = reader => r, r = voice => r };
 
+    if !shared.peers.read().0.contains_key(&id) {
+        // Dismissed; there is a limit to how long this takes.
+        let _ = send.finish();
+        connection.closed().await;
+    }
     connection.close(0u32.into(), b"");
     println!("#{id} {name:?} left{}", result.err().map(|e| format!(" ({e:#})")).unwrap_or_default());
     Ok(())
 }
 
-async fn tell(mut outbox: mpsc::Receiver<Bytes>, mut send: SendStream) -> Result<()> {
+async fn tell(mut outbox: mpsc::Receiver<Bytes>, send: &mut SendStream) -> Result<()> {
     loop {
         let message = outbox.recv().await.context("nothing more to say")?;
         send.write_all(&message).await?;
@@ -563,9 +614,7 @@ struct Seat<'a> {
 
 impl Drop for Seat<'_> {
     fn drop(&mut self) {
-        let mut peers = self.shared.peers.write();
-        peers.0.remove(&self.id);
-        Shared::everyone(&peers.0, &ToClient::Left(self.id));
+        self.shared.remove(&mut self.shared.peers.write().0, self.id, None);
     }
 }
 
@@ -581,9 +630,18 @@ fn next_id(last: u16, taken: impl Fn(u16) -> bool) -> u16 {
     }
 }
 
-fn admit(shared: &Shared, connection: &Connection, control: mpsc::Sender<Bytes>, name: String) -> Result<u16, String> {
+fn admit(
+    shared: &Shared,
+    connection: &Connection,
+    control: mpsc::Sender<Bytes>,
+    name: String,
+    machines: Vec<MachineId>,
+) -> Result<u16, String> {
     let mut guard = shared.peers.write();
     let (peers, last_id) = &mut *guard;
+    if let Some(ban) = shared.bans.lock().find(&machines) {
+        return Err(with_reason("You are banned from this server", &ban.reason));
+    }
     if peers.len() >= shared.config.max_users.min(60_000) {
         return Err(FULL.into());
     }
@@ -591,9 +649,9 @@ fn admit(shared: &Shared, connection: &Connection, control: mpsc::Sender<Bytes>,
     let id = *last_id;
     let taken = |n: &str| peers.values().any(|p| p.user.name == n);
     let name = std::iter::once(name.clone()).chain((1..).map(|i| format!("{name} ({i})"))).find(|n| !taken(n)).unwrap();
-    let user = User { id, name, channel: 0, status: Status::default() };
+    let user = User { id, name, channel: 0, status: Status::default(), admin: false };
     let about = Person { id, country: None, quality: None };
-    let peer = Peer { user: user.clone(), about, news: false, control, connection: connection.clone() };
+    let peer = Peer { user: user.clone(), about, news: false, machines, control, connection: connection.clone() };
     Shared::everyone(peers, &ToClient::Joined(user.clone()));
     let welcome = ToClient::Welcome {
         id,
@@ -601,6 +659,7 @@ fn admit(shared: &Shared, connection: &Connection, control: mpsc::Sender<Bytes>,
         rules: Rules {
             voice_bits: shared.config.voice_kbps.clamp(24, 160) * 1000,
             voice_activation: shared.config.voice_activation,
+            administrators: !shared.config.admin_password.is_empty(),
         },
         channels: shared.channels.clone(),
         users: peers.values().map(|p| p.user.clone()).chain([user]).collect(),
@@ -611,7 +670,79 @@ fn admit(shared: &Shared, connection: &Connection, control: mpsc::Sender<Bytes>,
     Ok(id)
 }
 
+/// "What happened: why."
+fn with_reason(what: &str, reason: &str) -> String {
+    if reason.is_empty() {
+        format!("{what}.")
+    } else {
+        format!("{what}: {reason}")
+    }
+}
+
+/// What only administrators can do. Whoever is none is not listened to; the client does not
+/// offer it to them.
+fn administer(shared: &Shared, me: u16, message: ToServer) {
+    let mut guard = shared.peers.write();
+    let peers = &mut guard.0;
+    let Some(admin) = peers.get(&me).filter(|p| p.user.admin) else { return };
+    let by = admin.user.name.clone();
+    match message {
+        ToServer::Kick { id, reason } => {
+            let Some(name) = peers.get(&id).filter(|_| id != me).map(|p| p.user.name.clone()) else { return };
+            let reason = tidy(&reason, MAX_REASON);
+            println!("#{id} {name:?} was kicked by {by:?}: {reason}");
+            shared.remove(peers, id, Some(with_reason(&format!("{by} kicked you from this server"), &reason)));
+        }
+        ToServer::Ban { id, reason } => {
+            let known = peers.get(&id).map(|p| (p.user.name.clone(), p.machines.clone()));
+            let left = || shared.gone.lock().iter().find(|g| g.0.id == id).map(|g| (g.0.name.clone(), g.1.clone()));
+            let Some((name, machines)) = known.or_else(left) else { return };
+            let same = |p: &Peer| p.machines.iter().any(|m| machines.contains(m));
+            if same(admin) {
+                let own = "That is the PC you are using yourself.".to_owned();
+                return Shared::tell(admin, &encode(&ToClient::Notice(own)));
+            }
+            let reason = tidy(&reason, MAX_REASON);
+            println!("#{id} {name:?} was banned by {by:?}: {reason}");
+            // Under whatever name they are here as well.
+            let all: Vec<u16> = peers.iter().filter(|(_, p)| same(p)).map(|(id, _)| *id).collect();
+            let entry = Entry { name, by: by.clone(), reason, date: String::new(), machines };
+            let why = with_reason(&format!("{by} banned you from this server"), &entry.reason);
+            // Taken before they go, or they could be back before the ban counts.
+            let mut bans = shared.bans.lock();
+            all.into_iter().for_each(|id| shared.remove(peers, id, Some(why.clone())));
+            drop(guard);
+            let saved = bans.add(entry);
+            drop(bans);
+            tell_bans(shared, saved);
+        }
+        ToServer::LiftBan(number) => {
+            drop(guard);
+            let lifted = shared.bans.lock().lift(number);
+            if let Ok(Some(entry)) = &lifted {
+                println!("{by:?} lifted the ban of {:?}", entry.name);
+            }
+            tell_bans(shared, lifted.map(drop));
+        }
+        _ => unreachable!("not for administrators"),
+    }
+}
+
+fn tell_bans(shared: &Shared, saved: Result<()>) {
+    if let Err(e) = saved {
+        println!("Bans could not be saved: {e:#}");
+        let text = "The server could not save the list of bans. This change is lost when it restarts.";
+        shared.administrators(&ToClient::Notice(text.into()));
+    }
+    let list = shared.bans.lock().list();
+    shared.administrators(&ToClient::Bans(list));
+}
+
 fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Result<()> {
+    if matches!(message, ToServer::Kick { .. } | ToServer::Ban { .. } | ToServer::LiftBan(_)) {
+        administer(shared, id, message);
+        return Ok(());
+    }
     let mut guard = shared.peers.write();
     let peers = &mut guard.0;
     let Some(me) = peers.get_mut(&id) else { return Ok(()) };
@@ -655,6 +786,28 @@ fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Resul
             me.about.quality = Some(quality);
             me.news = true;
         }
+        ToServer::Admin(password) => {
+            let mut doorman = shared.doorman.lock();
+            let tries = &mut doorman.visitor(address).admins;
+            let right = &shared.config.admin_password;
+            let problem = if right.is_empty() {
+                "This server has no administrators."
+            } else if tries.is_empty() {
+                "Too many wrong passwords. Wait a minute."
+            } else if !same_password(&password, right) {
+                tries.take(1.0);
+                println!("#{id} {:?} entered a wrong administrator password", me.user.name);
+                "Wrong administrator password."
+            } else {
+                me.user.admin = true;
+                println!("#{id} {:?} is an administrator", me.user.name);
+                Shared::tell(me, &encode(&ToClient::Bans(shared.bans.lock().list())));
+                Shared::everyone(peers, &ToClient::Admin(id));
+                return Ok(());
+            };
+            Shared::tell(me, &encode(&ToClient::Notice(problem.into())));
+        }
+        ToServer::Kick { .. } | ToServer::Ban { .. } | ToServer::LiftBan(_) => unreachable!("handled above"),
         ToServer::Plugin(text) => {
             let channel = me.user.channel;
             if !may_say(id, &text) {
