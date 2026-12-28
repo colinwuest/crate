@@ -1,0 +1,14 @@
+[package]
+name = "acre-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+ring = "0.17"
+serde = { workspace = true }
+toml = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["rustls"] }

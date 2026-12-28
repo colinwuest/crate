@@ -27,7 +27,8 @@ difference.
 | `crates/core` | The engine: everything ACRE2's plugin did, independent of network and sound devices. Takes game messages and voices, gives mixed audio and things to do |
 | `crates/proto` | The messages between client and server |
 | `crates/server` | `crate-server`: channels, who is where, passing on voices |
-| `crates/client` | `crate-voice`, the client with its window, and `crate-test`, the [test voice](test-voice.md) |
+| `crates/client` | `crate-voice`: the client with its window, its installer, and the [test voice](test-voice.md) |
+| `crates/update` | Finding, checking and downloading new versions |
 | `crates/oracle` | A development tool that compares the engine with the original plugin |
 
 The internal names begin with `acre-` because the program had a different name at first.
@@ -63,6 +64,21 @@ arrives. Newer mods are told 2.14.0.1064, others 2.9.0.1042.
 
 What differs in sound: since 2.9.1 loudspeakers have less bass, and later versions have an
 option to turn radio static off.
+
+## Installing and updating
+
+`CRATE-Setup.exe` is `crate-voice.exe` under another name. If the name contains "setup", the
+program copies itself to `%LOCALAPPDATA%\Programs\CRATE`, creates shortcuts and an entry
+in Windows' list of apps, and starts the copy.
+
+Each release has an `update.toml` with its version and the size and SHA-256 of its files,
+and an Ed25519 signature of that file. The client contains the public key. It checks the
+signature, that the version is higher than its own, and then the downloaded file. A changed
+file, or an older version offered as new, is refused.
+
+The download waits next to the program as `crate-update-<version>.exe`. Windows does not
+allow replacing a running program but does allow renaming it, so the update is: rename the
+running one, move the new one into its place, start it, and end.
 
 ## Differences from the original
 

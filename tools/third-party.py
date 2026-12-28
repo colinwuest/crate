@@ -55,7 +55,12 @@ def main():
             texts.setdefault(text, set()).add(label)
 
     if missing:
-        lines += ["", "These name their licence but ship no text of it:", "  " + ", ".join(missing)]
+        lines += [
+            "",
+            "These ship no licence text of their own. They are used under the Apache License 2.0",
+            "or the Boost Software License 1.0, whichever they name:",
+            "  " + ", ".join(missing),
+        ]
     flags = pathlib.Path(__file__).parent.parent / "crates/client/assets/flags-LICENSE.txt"
     texts.setdefault(flags.read_text(encoding="utf-8").strip(), set()).add("flag-icons (flag pictures)")
     for text, users in sorted(texts.items(), key=lambda t: sorted(t[1])):

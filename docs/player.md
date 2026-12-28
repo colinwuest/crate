@@ -4,7 +4,14 @@
 
 1. Close TeamSpeak, or disable the ACRE2 plugin in it. Only one program can hold the
    connection to Arma.
-2. Put `crate-voice.exe` in a folder of your choice and start it.
+2. Download **[CRATE-Setup.exe](https://github.com/colinwuest/crate/releases/latest/download/CRATE-Setup.exe)** and start it.
+   It asks nothing, needs no administrator rights, and opens CRATE when it is done.
+
+   <img src="images/setup.png" width="200" alt="A small window with the CRATE logo that says Installing">
+
+   Windows may say "Windows protected your PC", because CRATE has no paid certificate.
+   Choose *More info*, then *Run anyway*. PCs with Smart App Control turned on refuse
+   programs without a certificate altogether.
 3. Enter a name, the server's address and its password, and press **Connect**.
 
    <img src="images/connect.png" width="360" alt="Fields for name, server and password, with a Connect button">
@@ -18,6 +25,20 @@
 
 The push-to-talk key in CRATE is for direct speech. Radio keys stay where they are, in
 Arma's controls.
+
+## Updates and removal
+
+CRATE asks GitHub for a new version when it starts and every four hours, and downloads it
+in the background. "CRATE ... is ready" then appears at the top. Press **Restart now**, or
+do nothing: it is installed the next time you start CRATE. It never restarts by itself,
+and not at all while Arma is connected. Only versions signed by CRATE's author are
+accepted.
+
+To stop this, turn off *Install automatically* in Settings. CRATE then does not contact
+GitHub at all.
+
+To remove CRATE, use *Installed apps* in Windows' settings. Your own settings are kept in
+`%APPDATA%\crate-voice`; delete that folder too if you do not want them.
 
 ## The window
 
@@ -51,6 +72,7 @@ Arma's controls.
 | Activation | Push to talk, or voice activation with adjustable sensitivity |
 | Mute mic key, Mute sound key | Work while Arma is in front |
 | Flag | What others see next to your name |
+| Updates | Look for new versions and install them, see above |
 | In game | Move to the mission's channel when Arma connects, and back when it ends |
 
 ACRE2's own options in Arma for global and premix volume apply too. Its option for

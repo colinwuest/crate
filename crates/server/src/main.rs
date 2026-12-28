@@ -1,6 +1,8 @@
 use acre_server::{Config, Identity, Server};
+use acre_update::{Source, Version, RELEASES};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// usage: crate-server [folder holding server.toml and the server's identity]
 #[tokio::main]
@@ -21,6 +23,10 @@ async fn main() -> Result<()> {
     if config.password.is_empty() {
         println!("Warning: no password set; anyone who finds this server can join.");
     }
+    if config.check_for_updates && !cfg!(debug_assertions) {
+        std::thread::spawn(announce_updates);
+    }
+    println!("CRATE server {}", acre_update::CURRENT);
     let server = Server::bind(config, &Identity::load_or_create(&dir)?)?;
     println!("Listening on UDP {}", server.local_addr()?);
     server
@@ -30,4 +36,20 @@ async fn main() -> Result<()> {
         })
         .await;
     Ok(())
+}
+
+/// Once per version. Restarting would cut everybody off, so that is left to people.
+fn announce_updates() {
+    let mut known = Version::current();
+    loop {
+        match Source::default().newer(known) {
+            Ok(Some(release)) => {
+                println!("CRATE {} is available: {RELEASES}/latest", release.version);
+                known = release.version().unwrap_or(known);
+            }
+            Ok(None) => {}
+            Err(e) => println!("Could not look for updates: {e:#}"),
+        }
+        std::thread::sleep(Duration::from_secs(24 * 3600));
+    }
 }

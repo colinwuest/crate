@@ -1,0 +1,334 @@
+//! The program is its own installer: under a name with "setup" in it, it copies itself
+//! to where the user's programs are. Nothing here needs administrator rights.
+
+use anyhow::{ensure, Context, Result};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_registry::CURRENT_USER;
+
+pub const PROGRAM: &str = "crate-voice.exe";
+/// The program before the last update, in use until it has closed.
+const OLD: &str = "crate-old";
+const TEXTS: [(&str, &str); 2] = [
+    ("LICENSE.txt", include_str!("../../../LICENSE")),
+    ("THIRD-PARTY.txt", include_str!(concat!(env!("OUT_DIR"), "/third-party.txt"))),
+];
+
+pub struct Places {
+    pub folder: PathBuf,
+    pub start_menu: PathBuf,
+    pub desktop: PathBuf,
+    /// Under HKEY_CURRENT_USER; what Windows' list of installed apps shows.
+    pub registry: String,
+}
+
+impl Places {
+    pub fn usual() -> Result<Self> {
+        // To try installing without touching the PC; not in what people download.
+        #[cfg(debug_assertions)]
+        if let Some(root) = std::env::var_os("CRATE_INSTALL_ROOT").map(PathBuf::from) {
+            std::fs::create_dir_all(&root)?;
+            return Ok(Self {
+                folder: root.join("CRATE"),
+                start_menu: root.clone(),
+                desktop: root,
+                registry: r"Software\crate-try-out".into(),
+            });
+        }
+        let known = |id| unsafe {
+            let path = SHGetKnownFolderPath(id, KF_FLAG_CREATE, None)?;
+            let text = path.to_string();
+            CoTaskMemFree(Some(path.0 as *const _));
+            Ok::<_, anyhow::Error>(PathBuf::from(text?))
+        };
+        Ok(Self {
+            folder: known(&FOLDERID_LocalAppData)?.join("Programs").join("CRATE"),
+            start_menu: known(&FOLDERID_Programs)?,
+            desktop: known(&FOLDERID_Desktop)?,
+            registry: r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CRATE".into(),
+        })
+    }
+
+    pub fn program(&self) -> PathBuf {
+        self.folder.join(PROGRAM)
+    }
+
+    fn shortcuts(&self) -> [(PathBuf, &str, &str); 3] {
+        [
+            (self.desktop.join("CRATE.lnk"), "", "Voice chat for Arma 3 with ACRE2"),
+            (self.start_menu.join("CRATE.lnk"), "", "Voice chat for Arma 3 with ACRE2"),
+            (self.start_menu.join("CRATE test voice.lnk"), "--test-voice", "Try radios and directions alone"),
+        ]
+    }
+}
+
+/// Whether to install, going by the name people download.
+pub fn is_setup(program: &Path) -> bool {
+    program.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("setup"))
+}
+
+/// Installs or repairs. `source` is the program to install.
+pub fn install(places: &Places, source: &Path) -> Result<()> {
+    let program = places.program();
+    let first = !program.exists();
+    std::fs::create_dir_all(&places.folder).with_context(|| format!("creating {}", places.folder.display()))?;
+    if !same(source, &program) {
+        close_running(&program);
+        let new = places.folder.join("crate-new.part");
+        // Not a plain copy: that would take along the mark of a downloaded file, and
+        // Windows would warn at every start.
+        std::fs::write(&new, std::fs::read(source)?).with_context(|| format!("writing {}", new.display()))?;
+        replace(&program, &new)?;
+    }
+    for (name, text) in TEXTS {
+        std::fs::write(places.folder.join(name), text)?;
+    }
+    for (path, arguments, description) in &places.shortcuts() {
+        // Who has deleted the one on the desktop does not want it back.
+        if first || !path.starts_with(&places.desktop) {
+            shortcut(path, &program, arguments, description).with_context(|| format!("creating {}", path.display()))?;
+        }
+    }
+    register(places)
+}
+
+fn register(places: &Places) -> Result<()> {
+    let program = places.program();
+    let program = program.display();
+    let size = std::fs::metadata(places.program())?.len();
+    let key = CURRENT_USER.create(&places.registry)?;
+    key.set_string("DisplayName", "CRATE")?;
+    key.set_string("DisplayVersion", acre_update::CURRENT)?;
+    key.set_string("Publisher", "CRATE contributors")?;
+    key.set_string("DisplayIcon", format!("{program},0"))?;
+    key.set_string("InstallLocation", places.folder.display().to_string())?;
+    key.set_string("UninstallString", format!("\"{program}\" --uninstall"))?;
+    key.set_string("QuietUninstallString", format!("\"{program}\" --uninstall --quiet"))?;
+    key.set_string("URLInfoAbout", "https://github.com/colinwuest/crate")?;
+    key.set_u32("EstimatedSize", (size / 1024) as u32)?;
+    key.set_u32("NoModify", 1)?;
+    key.set_u32("NoRepair", 1)?;
+    Ok(())
+}
+
+/// After an update of the installed program, brings along what belongs to it.
+pub fn refresh(places: &Places, program: &Path) -> Result<()> {
+    if !same(program, &places.program()) {
+        return Ok(());
+    }
+    let known = CURRENT_USER.open(&places.registry).and_then(|k| k.get_string("DisplayVersion"));
+    if known.is_ok_and(|v| v == acre_update::CURRENT) {
+        return Ok(());
+    }
+    install(places, program)
+}
+
+/// Settings stay, in case CRATE comes back.
+pub fn uninstall(places: &Places) -> Result<()> {
+    let program = places.program();
+    close_running(&program);
+    for (path, ..) in &places.shortcuts() {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = CURRENT_USER.remove_tree(&places.registry);
+    // This may be the very program running, which cannot be deleted, but moved.
+    if program.exists() && std::fs::remove_file(&program).is_err() {
+        let away = std::env::temp_dir().join(format!("{OLD}-{}.exe", std::process::id()));
+        std::fs::rename(&program, away).context("CRATE is still in use")?;
+    }
+    remove_leftovers(&program);
+    for (name, _) in TEXTS {
+        let _ = std::fs::remove_file(places.folder.join(name));
+    }
+    // Only if it is empty: anything else in there is not ours.
+    let _ = std::fs::remove_dir(&places.folder);
+    Ok(())
+}
+
+/// Puts `new` in the place of `program`, which may be running.
+pub fn replace(program: &Path, new: &Path) -> Result<()> {
+    remove_leftovers(program);
+    let old = program.with_file_name(format!("{OLD}-{}.exe", std::process::id()));
+    let had = program.exists();
+    if had {
+        std::fs::rename(program, &old).with_context(|| format!("replacing {}", program.display()))?;
+    }
+    if let Err(e) = std::fs::rename(new, program) {
+        if had {
+            let _ = std::fs::rename(&old, program);
+        }
+        return Err(e).with_context(|| format!("replacing {}", program.display()));
+    }
+    let _ = std::fs::remove_file(old);
+    Ok(())
+}
+
+/// Deletes programs from before earlier updates, once they have closed.
+pub fn remove_leftovers(program: &Path) {
+    let Some(entries) = program.parent().and_then(|f| std::fs::read_dir(f).ok()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&format!("{OLD}-")) && name.ends_with(".exe") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+pub fn same(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn shortcut(path: &Path, program: &Path, arguments: &str, description: &str) -> Result<()> {
+    let text = |s: &OsStr| HSTRING::from(s);
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&text(program.as_os_str()))?;
+        link.SetArguments(&HSTRING::from(arguments))?;
+        link.SetDescription(&HSTRING::from(description))?;
+        if let Some(folder) = program.parent() {
+            link.SetWorkingDirectory(&text(folder.as_os_str()))?;
+        }
+        link.cast::<IPersistFile>()?.Save(&text(path.as_os_str()), true)?;
+    }
+    Ok(())
+}
+
+/// Asks windows of `program` to close, and waits a little for it.
+fn close_running(program: &Path) {
+    let mut processes = Vec::new();
+    unsafe {
+        let mut window = HWND::default();
+        while let Ok(next) = FindWindowExW(None, Some(window), PCWSTR::null(), &HSTRING::from("CRATE")) {
+            window = next;
+            let mut process = 0;
+            GetWindowThreadProcessId(window, Some(&mut process));
+            if process != std::process::id() && program_of(process).is_some_and(|p| same(&p, program)) {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+                processes.push(process);
+            }
+        }
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    processes.into_iter().for_each(|p| wait_for(p, end.saturating_duration_since(Instant::now())));
+}
+
+fn program_of(process: u32) -> Option<PathBuf> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+        let mut name = [0u16; 1024];
+        let mut length = name.len() as u32;
+        let result = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(name.as_mut_ptr()), &mut length);
+        let _ = CloseHandle(handle);
+        result.ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(&name[..length as usize])))
+    }
+}
+
+/// Until the process has ended, at most `limit`.
+pub fn wait_for(process: u32, limit: Duration) {
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
+            WaitForSingleObject(handle, limit.as_millis() as u32);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+/// A question or a message, for when there is no window to put it in.
+pub fn ask(text: &str) -> bool {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("CRATE"), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
+pub fn tell(text: &str) {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("CRATE"), MB_OK | MB_ICONINFORMATION) };
+}
+
+pub fn start(program: &Path, arguments: &[&str]) -> Result<()> {
+    ensure!(program.exists(), "{} is missing", program.display());
+    std::process::Command::new(program).args(arguments).spawn().context("starting CRATE")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_that_install() {
+        for name in ["CRATE-Setup.exe", "crate-setup (1).exe", r"C:\Downloads\CRATE-Setup-2.exe"] {
+            assert!(is_setup(Path::new(name)), "{name}");
+        }
+        for name in ["crate-voice.exe", r"C:\Setup\crate-voice.exe"] {
+            assert!(!is_setup(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn comes_and_goes_without_a_trace() {
+        let root = std::env::temp_dir().join(format!("crate-install-{}", std::process::id()));
+        let registry = format!(r"Software\crate-test-{}", std::process::id());
+        let [desktop, start_menu] = ["desktop", "menu"].map(|n| root.join(n));
+        let places = Places { folder: root.join("CRATE"), start_menu, desktop, registry };
+        std::fs::create_dir_all(&places.desktop).unwrap();
+        std::fs::create_dir_all(&places.start_menu).unwrap();
+        // Any program will do; this one ends at once.
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let source = root.join("CRATE-Setup.exe");
+        std::fs::copy(system.join("where.exe"), &source).unwrap();
+        // The mark browsers put on downloads.
+        let mark = |p: &Path| PathBuf::from(format!("{}:Zone.Identifier", p.display()));
+        std::fs::write(mark(&source), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+
+        install(&places, &source).unwrap();
+        let program = places.program();
+        assert_eq!(std::fs::read(&program).unwrap(), std::fs::read(&source).unwrap());
+        assert!(mark(&source).exists() && !mark(&program).exists());
+        assert!(places.shortcuts().iter().all(|(p, ..)| p.exists()));
+        let version = || CURRENT_USER.open(&places.registry).and_then(|k| k.get_string("DisplayVersion"));
+        assert_eq!(version().unwrap(), acre_update::CURRENT);
+
+        // Again, over a running copy, without the desktop's shortcut.
+        std::fs::remove_file(&places.shortcuts()[0].0).unwrap();
+        std::fs::remove_file(&program).unwrap();
+        std::fs::copy(system.join("ping.exe"), &program).unwrap();
+        let mut running = std::process::Command::new(&program)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        install(&places, &source).unwrap();
+        assert_eq!(std::fs::read(&program).unwrap(), std::fs::read(&source).unwrap());
+        assert!(!places.shortcuts()[0].0.exists());
+        assert!(running.try_wait().unwrap().is_none());
+        running.kill().unwrap();
+        running.wait().unwrap();
+
+        // An update leaves the registry to the new program.
+        CURRENT_USER.create(&places.registry).unwrap().set_string("DisplayVersion", "0.0.1").unwrap();
+        refresh(&places, &source).unwrap();
+        assert_eq!(version().unwrap(), "0.0.1", "not the installed program");
+        refresh(&places, &program).unwrap();
+        assert_eq!(version().unwrap(), acre_update::CURRENT);
+
+        // Files that are not ours stay.
+        let foreign = places.folder.join("notes.txt");
+        std::fs::write(&foreign, "mine").unwrap();
+        uninstall(&places).unwrap();
+        assert_eq!(std::fs::read_dir(&places.folder).unwrap().count(), 1);
+        assert!(foreign.exists());
+        std::fs::remove_file(foreign).unwrap();
+        uninstall(&places).unwrap();
+        assert!(!places.folder.exists());
+        assert!(places.shortcuts().iter().all(|(p, ..)| !p.exists()));
+        assert!(version().is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

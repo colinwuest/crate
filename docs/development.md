@@ -7,8 +7,8 @@ Visual Studio Build Tools, which are needed too.
 
     cargo build --release
 
-The programs are then in `target/release`: `crate-voice.exe`, `crate-test.exe` and
-`crate-server.exe`.
+The programs are then in `target/release`: `crate-voice.exe` and
+`crate-server.exe`. `crate-voice.exe --test-voice` starts the [test voice](test-voice.md).
 
 The server also builds on Linux:
 
@@ -23,7 +23,8 @@ The server also builds on Linux:
 | Message parsing, sound upload, channel choice, engine behaviour, version recognition | `crates/core` |
 | Encoding, compatibility with earlier versions, quality grades | `crates/proto` |
 | Configuration, rate limits | `crates/server` |
-| Jitter buffer, levelling, resampling, statistics, settings, flags | `crates/client` |
+| Signatures, damaged downloads, versions | `crates/update` |
+| Jitter buffer, levelling, resampling, statistics, settings, flags, installing and removing | `crates/client` |
 | Real server and clients with an imitation game: positions, radios, reconnecting, a lossy line, the test voice | `crates/client/tests` (Windows) |
 
 The end-to-end tests run in real time and take about 20 seconds. Two of them can do more:
@@ -70,11 +71,26 @@ repository; take them from [ACRE2's releases](https://github.com/IDI-Systems/acr
 fills a server with imitation players for 60 seconds. The pictures in this documentation
 were made with it.
 
+## Trying the installer
+
+In a debug build, `CRATE_INSTALL_ROOT` makes the installer use that folder instead of the
+real places:
+
+```powershell
+cargo build -p acre-client
+copy target\debug\crate-voice.exe target\debug\CRATE-Setup.exe
+$env:CRATE_INSTALL_ROOT = "$PWD\target\try"
+target\debug\CRATE-Setup.exe
+```
+
+Debug builds never look for updates.
+
 ## Continuous integration
 
 | Workflow | When | |
 | --- | --- | --- |
-| [CI](../.github/workflows/ci.yml) | Every push and pull request | Formatting, Clippy without warnings, all tests on Windows including automatic volume, a release build, and tests of the server on Linux |
+| [CI](../.github/workflows/ci.yml) | Every push and pull request | Formatting, Clippy without warnings, all tests on Windows including automatic volume, a release build that is installed and removed, and tests of the server on Linux |
+| [Release](../.github/workflows/release.yml) | Tags such as `v0.2.0` | See below |
 | [Compare with ACRE2](../.github/workflows/compare.yml) | Changes to the engine, and by hand | Downloads both supported releases of ACRE2, runs the comparison for 2, 6 and 8 speakers, and a session through each real game extension |
 
 Before opening a pull request:
@@ -83,11 +99,35 @@ Before opening a pull request:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test
 
+## Releasing
+
+1. Set the version in `Cargo.toml` and run `cargo check` so that `Cargo.lock` follows.
+2. Add a section `## <version>` to `CHANGELOG.md`. It becomes the release's description.
+3. Commit, wait for CI, then push a tag:
+
+       git tag v0.2.0
+       git push origin v0.2.0
+
+The workflow tests, builds, signs and publishes. **Within hours every running client
+downloads the release**, so a broken one has to be followed by a higher version; clients
+never go back.
+
+Releases are signed with the repository secret `UPDATE_KEY`, an Ed25519 private key in PEM
+form. Its public half is in `crates/update/src/lib.rs`. GitHub does not show secrets again,
+so keep a copy elsewhere. Without the key, installed clients cannot be updated any more.
+Forks need a key of their own:
+
+    openssl genpkey -algorithm ed25519 -out key.pem
+    openssl pkey -in key.pem -pubout -outform DER | tail -c 32 | xxd -p -c 64
+
 ## Passing on programs
 
 The GPLv3 asks you to offer the source along with the programs. The libraries inside ask
-for their licence texts to be included. This collects them:
+for their licence texts to be included. This collects them, and
+`CRATE_THIRD_PARTY` puts them into the installer, as releases do:
 
     python tools/third-party.py x86_64-pc-windows-msvc THIRD-PARTY.txt
+    $env:CRATE_THIRD_PARTY = "$PWD\THIRD-PARTY.txt"
+    cargo build --release
 
 Contributions are accepted under the GPLv3, like the rest.

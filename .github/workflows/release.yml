@@ -1,0 +1,122 @@
+# Pushing a tag such as v0.2.0 builds, signs and publishes that version. Everyone's
+# CRATE then installs it. Needs the secret UPDATE_KEY; see docs/development.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST: "1.100.1"
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is this version, and there is a key
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          version=$(grep -m1 -oP '^version = "\K[^"]+' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "::error::Cargo.toml says $version"; exit 1; }
+          grep -q "^## $version" CHANGELOG.md || { echo "::error::CHANGELOG.md does not mention $version"; exit 1; }
+          test -n "$UPDATE_KEY" || { echo "::error::The secret UPDATE_KEY is missing"; exit 1; }
+
+  windows:
+    name: Windows
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - shell: bash
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Tests
+        run: cargo test --locked --workspace
+      - name: Build
+        shell: bash
+        run: |
+          python tools/third-party.py x86_64-pc-windows-msvc THIRD-PARTY.txt
+          export CRATE_THIRD_PARTY="$(cygpath -m "$PWD/THIRD-PARTY.txt")"
+          cargo build --locked --release --bins
+      - name: Install and remove it for real
+        run: tools/try-setup.ps1 target/release/crate-voice.exe
+      - name: Pack
+        shell: bash
+        run: |
+          mkdir out
+          cp target/release/crate-voice.exe out/CRATE-Setup.exe
+          cp LICENSE LICENSE.txt
+          7z a out/crate-server-windows.zip ./target/release/crate-server.exe LICENSE.txt THIRD-PARTY.txt ./docs/server.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: out
+
+  linux:
+    name: Linux
+    needs: check
+    # The oldest available, so that the server runs on older systems too.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - run: |
+          cargo build --locked --release -p acre-server
+          python3 tools/third-party.py x86_64-unknown-linux-gnu THIRD-PARTY.txt
+          mkdir out
+          cp LICENSE LICENSE.txt
+          tar czf out/crate-server-linux.tar.gz LICENSE.txt THIRD-PARTY.txt -C docs server.md -C ../target/release crate-server
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: out
+
+  publish:
+    name: Sign and publish
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+          cargo build --locked -p acre-update --example release
+      - name: Sign
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          target/debug/examples/release describe out/* > update.toml
+          mv update.toml out/
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$UPDATE_KEY" | tr -d '\r' > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in out/update.toml -out out/update.toml.sig
+      - name: Check it as CRATE will
+        run: target/debug/examples/release verify out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="$version" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "CRATE $version" --notes-file notes.md

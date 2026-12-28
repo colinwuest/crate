@@ -5,9 +5,11 @@ use acre_client::country::{self, Shown};
 use acre_client::net::{Network, IDENTITY_CHANGED};
 use acre_client::state::{Link, Shared, State};
 use acre_client::stats::Report;
-use acre_client::{audio, keys, pipe};
+use acre_client::update::{self, Progress};
+use acre_client::{audio, console, install, keys, pipe};
 use acre_proto::{Channel, Country, Grade, Person, Quality, User};
 use eframe::egui::{self, Color32, RichText};
+use std::path::{Path, PathBuf};
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::{Duration, Instant};
 
@@ -15,12 +17,48 @@ const GREEN: Color32 = Color32::from_rgb(96, 200, 110);
 const YELLOW: Color32 = Color32::from_rgb(222, 178, 32);
 const RED: Color32 = Color32::from_rgb(230, 100, 90);
 
+mod setup;
+
 fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let given = |name: &str| args.iter().any(|a| a == name);
+    let program = std::env::current_exe().unwrap_or_default();
+    if given("--uninstall") {
+        return setup::uninstall(given("--quiet"));
+    }
+    if given("--test-voice") {
+        std::process::exit(i32::from(console::main().is_err()));
+    }
+    if install::is_setup(&program) {
+        return setup::install(program, given("--quiet"));
+    }
+    // Restarted for an update: the one before is still saying goodbye.
+    if let Some(before) = args.iter().skip_while(|a| *a != "--after").nth(1).and_then(|p| p.parse().ok()) {
+        install::wait_for(before, Duration::from_secs(10));
+    }
+
     let path = Config::prepare_folder().join("config.toml");
     let (config, trouble) = Config::load(&path);
-    let connect = config.connect_on_start && !config.server.is_empty();
+    let connect = (config.connect_on_start || given("--connect")) && !config.server.is_empty();
+    // One attempt only: if the new version cannot start, there must be no loop.
+    let mut update_trouble = None;
+    if config.automatic_updates && !cfg!(debug_assertions) && !given("--after") {
+        match update::apply(&program)
+            .and_then(|new| if new { restart(&program, connect).map(|()| true) } else { Ok(false) })
+        {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => update_trouble = Some(format!("The update could not be installed: {e:#}")),
+        }
+    }
+    if let Err(e) = install::Places::usual().and_then(|p| install::refresh(&p, &program)) {
+        eprintln!("{e:#}");
+    }
     let mut state = State::new(config, Some(path));
     if let Some(t) = trouble {
+        state.notice(t);
+    }
+    if let Some(t) = update_trouble {
         state.notice(t);
     }
     let state = state.shared();
@@ -32,10 +70,15 @@ fn main() -> eframe::Result {
         network.connect();
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([420.0, 620.0]).with_min_inner_size([340.0, 420.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(setup::icon())
+            .with_inner_size([420.0, 620.0])
+            .with_min_inner_size([340.0, 420.0]),
         ..Default::default()
     };
     let app = App {
+        update: update::start(state.clone()),
+        program,
         state,
         network,
         settings_open: false,
@@ -47,6 +90,14 @@ fn main() -> eframe::Result {
     eframe::run_native("CRATE", options, Box::new(|_| Ok(Box::new(app))))
 }
 
+/// Starts the program anew. This one has to end right after.
+fn restart(program: &Path, connect: bool) -> anyhow::Result<()> {
+    let me = std::process::id().to_string();
+    let mut args = vec!["--after", &me];
+    args.extend(connect.then_some("--connect"));
+    install::start(program, &args)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Key {
     Talk,
@@ -55,6 +106,8 @@ enum Key {
 }
 
 struct App {
+    program: PathBuf,
+    update: update::Status,
     state: Shared,
     network: Network,
     settings_open: bool,
@@ -173,6 +226,21 @@ impl App {
                 }
                 if ui.button("Cancel").clicked() {
                     self.network.disconnect();
+                }
+            });
+        }
+        let update = self.update.lock().clone();
+        if let Progress::Ready(version) = update {
+            ui.horizontal(|ui| {
+                ui.colored_label(GREEN, format!("CRATE {version} is ready"));
+                let button = ui.add_enabled(!v.in_game, egui::Button::new("Restart now"));
+                let button = button.on_hover_text("Otherwise it is installed at the next start");
+                if button.on_disabled_hover_text("Not while Arma is connected").clicked() {
+                    self.store(c);
+                    match update::apply(&self.program).and_then(|_| restart(&self.program, !v.offline)) {
+                        Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => *self.update.lock() = Progress::Failed(format!("{e:#}")),
+                    }
                 }
             });
         }
@@ -438,6 +506,20 @@ impl App {
             ui.end_row();
             ui.label("In game");
             ui.checkbox(&mut c.follow_game, "Move to the ACRE channel when Arma connects");
+            ui.end_row();
+            ui.label("Updates");
+            ui.checkbox(&mut c.automatic_updates, "Install automatically")
+                .on_hover_text("Asks GitHub for new versions every few hours. Never restarts by itself");
+            ui.end_row();
+            ui.label("");
+            let version = format!("CRATE {}", acre_update::CURRENT);
+            match &*self.update.lock() {
+                Progress::Latest => ui.weak(format!("{version}, the latest version")),
+                Progress::Downloading(new) => ui.weak(format!("{version}. Downloading {new}…")),
+                Progress::Ready(new) => ui.weak(format!("{version}. {new} is ready")),
+                Progress::Failed(e) => ui.weak(format!("{version}. No update: {e}")),
+                Progress::Unknown => ui.weak(version),
+            };
             ui.end_row();
         });
         ui.add_space(4.0);

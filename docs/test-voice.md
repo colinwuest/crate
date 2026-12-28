@@ -1,11 +1,11 @@
 # Test voice
 
-`crate-test.exe` gives an AI soldier in your own mission a voice, so that you can try
+The test voice gives an AI soldier in your own mission a voice, so that you can try
 direction, distance, walls and radios without other people.
 
 1. Connect CRATE to your server. Host a mission with *Play in Multiplayer* in the editor.
    Carry a radio if you want to test radios.
-2. Start `crate-test.exe`. It joins the same server as "Test voice" and puts a script on
+2. Start **CRATE test voice** from the Start menu. It joins the same server as "Test voice" and puts a script on
    the clipboard, replacing what was there.
 3. In Arma press Esc, paste the script into the debug console and press **LOCAL EXEC**. A
    soldier appears in front of you with a copy of your current radio.

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/proto", "crates/server", "crates/client", "crates/oracle"]
+members = ["crates/core", "crates/proto", "crates/update", "crates/server", "crates/client", "crates/oracle"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ repository = "https://github.com/colinwuest/crate"
 acre-core = { path = "crates/core" }
 acre-proto = { path = "crates/proto" }
 acre-server = { path = "crates/server" }
+acre-update = { path = "crates/update" }
 anyhow = "1"
 bytes = "1"
 parking_lot = "0.13"

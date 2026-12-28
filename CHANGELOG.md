@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.1.0
 
 First public version.
 
@@ -9,4 +9,5 @@ First public version.
 - Automatic microphone volume, noise suppression, voice activation.
 - Country flags and connection quality next to every name.
 - Automatic reconnecting and switching to the mission's channel.
+- One-click installer, and signed automatic updates.
 - Test voice for trying things out alone.

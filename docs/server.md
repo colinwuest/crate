@@ -5,7 +5,10 @@ machine will do. It does not have to be the machine the Arma server runs on.
 
 ## Setting up
 
-1. Put `crate-server` in a folder of its own and start it once. It writes three files:
+1. Download the server for [Windows](https://github.com/colinwuest/crate/releases/latest/download/crate-server-windows.zip)
+   or [Linux](https://github.com/colinwuest/crate/releases/latest/download/crate-server-linux.tar.gz) (64-bit, Ubuntu 22.04 or
+   of similar age). Unpack it into a folder of its own and start it once. It writes three
+   files:
 
    | File | |
    | --- | --- |
@@ -26,6 +29,7 @@ name = "Example Group"       # shown to players
 listen = "0.0.0.0:9990"      # use "[::]:9990" for IPv6
 password = "choose one"
 max_users = 128
+check_for_updates = true     # only says so; see below
 
 [[channels]]                 # people arrive in the first channel
 name = "Lobby"
@@ -48,6 +52,15 @@ mission's channel name wins, or to the game server's name if the mission sets no
 keep the behaviour of an existing TeamSpeak server, copy its channel names.
 
 With one channel called `ACRE`, everything goes there.
+
+## Updating
+
+The server looks for a new version once a day and says so in its output. It does not
+install anything, because restarting it cuts everyone off for a moment. To update, stop it,
+replace the program, and start it again. Clients reconnect by themselves. Keep
+`server.toml` and the two `.der` files.
+
+Clients and servers of different versions work together, so there is no hurry.
 
 ## Bandwidth
 

@@ -38,10 +38,14 @@ jobs:
           "ACRE_SPEECH_WAV=$env:RUNNER_TEMP\speech.wav" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
       - name: Tests
         run: cargo test --locked --workspace
+      - name: Licences of libraries
+        run: |
+          python tools/third-party.py x86_64-pc-windows-msvc "$env:RUNNER_TEMP/THIRD-PARTY.txt"
+          "CRATE_THIRD_PARTY=$env:RUNNER_TEMP/THIRD-PARTY.txt" | Out-File $env:GITHUB_ENV -Append
       - name: Release build
         run: cargo build --locked --release --bins
-      - name: Licences of libraries
-        run: python tools/third-party.py x86_64-pc-windows-msvc "$env:RUNNER_TEMP/THIRD-PARTY.txt"
+      - name: Install and remove it for real
+        run: tools/try-setup.ps1 target/release/crate-voice.exe
 
   linux-server:
     name: Server on Linux

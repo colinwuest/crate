@@ -24,6 +24,7 @@ written in Rust. The Arma mod stays exactly as it is.
 - **Shows how the connection is doing:** ping and packet loss, and signal bars next to
   every name.
 - **Reconnects by itself** and returns you to your channel.
+- **Installs in one click and keeps itself up to date**, without administrator rights.
 - **Can be tried alone.** A helper gives an AI soldier in your own mission a voice.
 
 ## Supported versions of ACRE2
@@ -45,11 +46,9 @@ written in Rust. The Arma mod stays exactly as it is.
 
 ## Getting started
 
-There is no download yet, so for now you need to
-[build it](docs/development.md#building).
-
 1. One person sets up a server: [server guide](docs/server.md).
-2. Everyone installs the client: [player guide](docs/player.md).
+2. Everyone downloads **[CRATE-Setup.exe](https://github.com/colinwuest/crate/releases/latest/download/CRATE-Setup.exe)** and
+   starts it. The rest is in the [player guide](docs/player.md).
 3. To check your setup alone, use the [test voice](docs/test-voice.md).
 
 ## Documentation

@@ -25,6 +25,8 @@ pub struct Config {
     /// Needed to connect; empty for an open server.
     pub password: String,
     pub max_users: usize,
+    /// Say so when there is a new version. Nothing is installed by itself.
+    pub check_for_updates: bool,
     /// The first channel is where people arrive.
     pub channels: Vec<ChannelConfig>,
 }
@@ -44,6 +46,7 @@ impl Default for Config {
             listen: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
             password: String::new(),
             max_users: 128,
+            check_for_updates: true,
             channels: vec![channel("Lobby"), channel("ACRE")],
         }
     }

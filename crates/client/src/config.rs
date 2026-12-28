@@ -47,6 +47,9 @@ pub struct Config {
     pub acre_disable_unmute: bool,
     pub acre_disable_radio_noise: bool,
 
+    /// Look for new versions and download them.
+    pub automatic_updates: bool,
+
     /// Whose flag others see next to our name.
     pub country: Shown,
 
@@ -79,6 +82,7 @@ impl Default for Config {
             acre_disable_unmute: false,
             acre_disable_radio_noise: false,
             follow_game: true,
+            automatic_updates: true,
             country: Shown::default(),
             people: BTreeMap::new(),
             known_servers: BTreeMap::new(),

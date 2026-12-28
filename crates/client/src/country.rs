@@ -61,9 +61,14 @@ fn ask_windows() -> Option<Country> {
     None
 }
 
-/// The sheet as RGBA: width, height, pixels.
+/// Size and pixels of all flags.
 pub fn sheet() -> Option<([usize; 2], Vec<u8>)> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(SHEET)).read_info().ok()?;
+    picture(SHEET)
+}
+
+/// Size and pixels of a PNG file in RGBA.
+pub fn picture(png: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
     let mut pixels = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut pixels).ok()?;
     (info.color_type == png::ColorType::Rgba).then_some(([info.width as usize, info.height as usize], pixels))
