@@ -176,7 +176,7 @@ fn an_evening() {
     for text in ["Lobby", "ACRE", "Staff (password)", "Ann", "Bob", "Cat", "in game", "mic off", "sound off"] {
         ann.wait_for(text);
     }
-    assert!(!ann.sees("First connection to") && ann.sees("Connected 0:0") && ann.sees("Loss 0.0% out"));
+    assert!(!ann.sees("First connection to") && ann.sees("Connected 0:0") && ann.sees("Loss out 0.0%"));
     assert!(ann.config().connect_on_start && ann.config().known_servers.len() == 1);
 
     assert_eq!(ann.window.query_all_by_label("25 ms").count(), 3);

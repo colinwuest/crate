@@ -175,6 +175,18 @@ pub enum Icon {
     Sound,
     Settings,
     Lock,
+    Game,
+    Speech,
+    Radio,
+    Headset,
+    Bolt,
+    Leave,
+    Enter,
+    Clock,
+    Signal,
+    Up,
+    Down,
+    Close,
 }
 
 /// Drawn, as not every Windows has the same symbols in its typefaces.
@@ -215,10 +227,88 @@ pub fn icon(p: &Painter, icon: Icon, center: egui::Pos2, color: Color32, crossed
             p.rect_filled(Rect::from_min_max(at(-4.5, -1.0), at(4.5, 6.0)), 1.5, color);
             arc(at(0.0, -1.5), 3.0, 180.0, 360.0);
         }
+        Icon::Game => {
+            let body = Rect::from_min_max(at(-8.0, -5.0), at(8.0, 5.0));
+            p.rect_stroke(body, 5.0, Stroke::new(1.4, color), egui::StrokeKind::Inside);
+            p.line_segment([at(-5.5, 0.0), at(-1.5, 0.0)], Stroke::new(1.3, color));
+            p.line_segment([at(-3.5, -2.0), at(-3.5, 2.0)], Stroke::new(1.3, color));
+            p.circle_filled(at(2.4, 1.2), 1.1, color);
+            p.circle_filled(at(4.8, -1.2), 1.1, color);
+        }
+        Icon::Speech => {
+            p.rect_filled(Rect::from_min_max(at(-7.0, -6.0), at(7.0, 3.5)), 3.0, color);
+            triangle(p, [at(-4.0, 3.0), at(1.0, 3.0), at(-4.0, 7.5)], color);
+        }
+        Icon::Radio => {
+            p.rect_filled(Rect::from_min_max(at(-6.0, -2.0), at(1.5, 8.0)), 1.5, color);
+            p.line_segment([at(-4.5, -1.0), at(-4.5, -8.0)], pen);
+            arc(at(-1.5, -4.5), 4.0, -45.0, 45.0);
+            arc(at(-1.5, -4.5), 7.5, -45.0, 45.0);
+        }
+        Icon::Headset => {
+            arc(at(0.0, 0.0), 6.2, 180.0, 360.0);
+            p.rect_filled(Rect::from_min_max(at(-7.5, -0.5), at(-4.0, 5.5)), 1.5, color);
+            p.rect_filled(Rect::from_min_max(at(4.0, -0.5), at(7.5, 5.5)), 1.5, color);
+            p.add(Shape::line(vec![at(6.0, 5.0), at(4.5, 7.5), at(0.5, 7.5)], pen));
+        }
+        Icon::Bolt => {
+            triangle(p, [at(2.0, -8.0), at(-5.0, 1.0), at(1.0, 1.0)], color);
+            triangle(p, [at(-2.0, 8.0), at(5.0, -1.0), at(-1.0, -1.0)], color);
+        }
+        Icon::Leave => {
+            arc(at(0.0, 0.5), 6.0, -50.0, 230.0);
+            p.line_segment([at(0.0, -7.5), at(0.0, -0.5)], pen);
+        }
+        Icon::Enter => {
+            p.line_segment([at(-6.0, 0.0), at(5.0, 0.0)], pen);
+            p.add(Shape::line(vec![at(1.0, -4.5), at(5.5, 0.0), at(1.0, 4.5)], pen));
+        }
+        Icon::Clock => {
+            p.circle_stroke(center, 5.5, Stroke::new(1.4, color));
+            p.add(Shape::line(vec![at(0.0, -3.2), at(0.0, 0.3), at(2.4, 1.4)], Stroke::new(1.3, color)));
+        }
+        Icon::Signal => {
+            for (i, top) in [1.0, -2.0, -5.0].into_iter().enumerate() {
+                let left = -6.0 + 4.5 * i as f32;
+                p.rect_filled(Rect::from_min_max(at(left, top), at(left + 3.0, 5.0)), 1.0, color);
+            }
+        }
+        Icon::Up | Icon::Down => {
+            let s = if icon == Icon::Up { 1.0 } else { -1.0 };
+            p.line_segment([at(0.0, 5.0 * s), at(0.0, -4.0 * s)], pen);
+            p.add(Shape::line(vec![at(-3.5, -s), at(0.0, -4.8 * s), at(3.5, -s)], pen));
+        }
+        Icon::Close => {
+            p.line_segment([at(-4.0, -4.0), at(4.0, 4.0)], pen);
+            p.line_segment([at(-4.0, 4.0), at(4.0, -4.0)], pen);
+        }
     }
     if crossed {
         p.line_segment([at(-7.5, -7.5), at(7.5, 7.5)], Stroke::new(2.0, color));
     }
+}
+
+fn triangle(p: &Painter, points: [egui::Pos2; 3], color: Color32) {
+    p.add(Shape::convex_polygon(points.into(), color, Stroke::NONE));
+}
+
+/// An icon that says what it means when pointed at, and to screen readers.
+pub fn symbol(ui: &mut Ui, symbol: Icon, color: Color32, crossed: bool, meaning: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, meaning));
+    icon(ui.painter(), symbol, rect.center(), color, crossed);
+    response.on_hover_text(meaning)
+}
+
+/// A small button that does the same.
+pub fn icon_button(ui: &mut Ui, symbol: Icon, meaning: &str) -> Response {
+    let look = look(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(34.0, 28.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, meaning));
+    ui.painter().rect_filled(rect, ROUND, if response.hovered() { look.hover } else { look.raised });
+    focus(ui, &response, rect);
+    icon(ui.painter(), symbol, rect.center(), look.text, false);
+    response.on_hover_text(meaning)
 }
 
 /// One of the big ones at the bottom. `tint` makes it stand out.
@@ -231,11 +321,8 @@ pub fn big_button(ui: &mut Ui, width: f32, symbol: Icon, crossed: bool, text: &s
     let color = tint.unwrap_or(look.text);
     ui.painter().rect_filled(rect, ROUND, fill);
     focus(ui, &response, rect);
-    let text = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(14.0), color);
-    let left = rect.center().x - (text.size().x + 24.0) / 2.0;
-    icon(ui.painter(), symbol, pos2(left + 8.0, rect.center().y), color, crossed);
-    ui.painter().galley(pos2(left + 24.0, rect.center().y - text.size().y / 2.0), text, color);
-    response
+    icon(ui.painter(), symbol, rect.center(), color, crossed);
+    response.on_hover_text(text)
 }
 
 /// Those who use the keyboard see where they are.
@@ -272,15 +359,4 @@ pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     let x = egui::lerp(track.left() + 10.0..=track.right() - 10.0, share);
     ui.painter().circle_filled(pos2(x, track.center().y), 6.0, look.weak.lerp_to_gamma(look.on_accent, share));
     response
-}
-
-/// A few words with a dot of the same colour.
-pub fn sign(ui: &mut Ui, color: Color32, text: &str) -> Response {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 4.0, color);
-        ui.colored_label(color, text);
-    })
-    .response
 }

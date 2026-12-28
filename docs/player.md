@@ -45,10 +45,14 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
 <img src="images/in-game.png" width="400" alt="The main window during a mission">
 
 - Below the server's name: time connected, ping and packet loss. Point at it for details.
-- **Channels:** double-click one to join it, or press **Join** when the pointer is on it.
+- **Channels:** double-click one to join it, or press the arrow that appears when the pointer is on it.
   The number is how many people are there.
 - **People:** the line turns green while someone talks. Right-click a name to change how
   loud that person is for you.
+- **Icons:** a gamepad for people in the game, a crossed-out microphone or speaker for those
+  who muted themselves, a yellow speaker for those you silenced. The one at the bottom left
+  turns green while you talk, and shows whether you do so directly, on a radio or on the
+  intercom. Point at any icon to see what it means.
 - **Flag:** the country set in that person's Windows. It is not worked out from the
   internet address. Choose another, or none, in Settings.
 - **Signal bars:** that person's own packet loss over the last half minute, or up to five
@@ -104,7 +108,7 @@ Either your mod differs from the game server's, which was always a problem, or y
 version of ACRE2 that CRATE does not [support](../README.md#supported-versions-of-acre2).
 
 **I hear people in the lobby but not in the mission.**
-They must be in the same channel, have their Arma 3 connected (their name says "in game"),
+They must be in the same channel, have their Arma 3 connected (a gamepad is shown next to their name),
 and be within earshot or on your radio channel.
 
 **"This server's identity is not the one remembered from before."**

@@ -121,7 +121,7 @@ impl App {
         if let Some((_, server, ..)) = &v.online {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Disconnect").clicked() {
+                    if theme::icon_button(ui, Icon::Leave, "Disconnect").clicked() {
                         self.network.disconnect();
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -160,7 +160,7 @@ impl App {
                         ui.set_width(room);
                         ui.add(egui::Label::new(RichText::new(warning).color(look.yellow)).wrap());
                     });
-                    if ui.button("OK").clicked() {
+                    if theme::icon_button(ui, Icon::Close, "OK").clicked() {
                         self.state.lock().warning = None;
                     }
                 });
@@ -287,17 +287,23 @@ impl App {
                 }
                 None => ui.add_space(SIGNAL.x + PING + ui.spacing().item_spacing.x),
             }
-            if user.status.sound_muted {
-                ui.weak("sound off");
-            } else if user.status.microphone_muted {
-                ui.weak("mic off");
-            }
-            if user.status.in_game {
-                ui.weak("in game");
-            }
+            // Each kind has its place, so that one finds it at a glance.
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let place = |ui: &mut egui::Ui, shown: Option<(Icon, Color32, bool, &str)>| match shown {
+                Some((icon, color, crossed, meaning)) => drop(theme::symbol(ui, icon, color, crossed, meaning)),
+                None => drop(ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover())),
+            };
+            place(ui, user.status.in_game.then_some((Icon::Game, look.weak, false, "in game")));
+            let muted = match user.status {
+                s if s.sound_muted => Some((Icon::Sound, look.red, true, "sound off")),
+                s if s.microphone_muted => Some((Icon::Microphone, look.red, true, "mic off")),
+                _ => None,
+            };
+            place(ui, muted);
             if c.people.get(&user.name) == Some(&0.0) {
-                ui.colored_label(look.yellow, "silenced by you");
+                place(ui, Some((Icon::Sound, look.yellow, true, "silenced by you")));
             }
+            ui.spacing_mut().item_spacing.x = 8.0;
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
                 let (size, color) = if *talking { (5.0, look.green) } else { (3.0, look.weak) };
@@ -373,25 +379,30 @@ impl App {
         if v.activation == Activation::PushToTalk && c.talk_key.is_none() {
             ui.colored_label(look.red, "No push-to-talk key yet: choose one in Settings.");
         }
+        let game = |ui: &mut egui::Ui, color: Color32, text: &str| {
+            let (place, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            theme::icon(ui.painter(), Icon::Game, place.center(), color, false);
+            ui.colored_label(color, text);
+        };
         ui.horizontal(|ui| {
             use acre_core::Speaking::*;
-            let (color, text) = match (v.transmitting, v.speaking_as) {
-                (true, Some(Radio)) => (look.green, "Talking on the radio"),
-                (true, Some(Intercom)) => (look.green, "Talking on the intercom"),
-                (true, Some(Zeus | God)) => (look.green, "Talking as Zeus"),
-                (true, _) => (look.green, "Talking"),
-                _ => (look.weak, "Not talking"),
+            let (icon, color, text) = match (v.transmitting, v.speaking_as) {
+                (true, Some(Radio)) => (Icon::Radio, look.green, "Talking on the radio"),
+                (true, Some(Intercom)) => (Icon::Headset, look.green, "Talking on the intercom"),
+                (true, Some(Zeus | God)) => (Icon::Bolt, look.green, "Talking as Zeus"),
+                (true, _) => (Icon::Speech, look.green, "Talking"),
+                _ => (Icon::Speech, look.line.lerp_to_gamma(look.weak, 0.4), "Not talking"),
             };
-            theme::sign(ui, color, text);
+            theme::symbol(ui, icon, color, false, text);
             ui.add_space(8.0);
             if v.in_game {
-                theme::sign(ui, look.green, "Arma 3 connected");
+                game(ui, look.green, "Arma 3 connected");
                 if let Some(version) = v.mod_version {
                     let version = RichText::new(format!("ACRE2 {version}")).weak();
                     ui.add(egui::Label::new(version).truncate());
                 }
             } else {
-                theme::sign(ui, look.weak, "Waiting for Arma 3");
+                game(ui, look.weak, "Waiting for Arma 3");
             }
         });
         ui.horizontal(|ui| {
@@ -524,7 +535,7 @@ impl App {
             return;
         }
         // From the right.
-        let clear = slot.is_some() && ui.button("Clear").clicked();
+        let clear = slot.is_some() && theme::icon_button(ui, Icon::Close, "Clear").clicked();
         if ui.button(slot.map_or("Choose…".to_owned(), keys::name)).clicked() {
             self.choosing = Some(key);
         }
@@ -624,10 +635,11 @@ fn channel_name(ui: &mut egui::Ui, channel: &Channel, here: bool, people: usize)
     }
     if !here && row.contains_pointer() {
         let place = Rect::from_min_max(
-            pos2(count.left() - 58.0, rect.top() + 3.0),
-            pos2(count.left() - 8.0, rect.bottom() - 3.0),
+            pos2(count.left() - 42.0, rect.top() + 1.0),
+            pos2(count.left() - 8.0, rect.bottom() - 1.0),
         );
-        join = ui.put(place, egui::Button::new(RichText::new("Join").small())).clicked();
+        let place = egui::UiBuilder::new().max_rect(place);
+        join = ui.scope_builder(place, |ui| theme::icon_button(ui, Icon::Enter, "Join")).inner.clicked();
     }
     (join || row.on_hover_text("Double-click to join").double_clicked()) && !here
 }
@@ -659,9 +671,14 @@ fn signal(ui: &mut egui::Ui, q: &Quality) {
 }
 
 fn statistics(ui: &mut egui::Ui, r: &Report, drops: u32) {
-    let part = |ui: &mut egui::Ui, text: String, bad: bool| {
+    let part = |ui: &mut egui::Ui, icon: Icon, name: &str, value: String, bad: bool| {
         let look = look(ui);
-        ui.label(RichText::new(text).size(13.0).color(if bad { look.yellow } else { look.weak }));
+        let color = if bad { look.yellow } else { look.weak };
+        let text = ui.painter().layout_no_wrap(value, FontId::proportional(13.0), color);
+        let (rect, response) = ui.allocate_exact_size(vec2(text.size().x + 19.0, 18.0), Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name} {}", text.text())));
+        theme::icon(ui.painter(), icon, rect.left_center() + vec2(7.0, 0.0), color, false);
+        ui.painter().galley(pos2(rect.left() + 19.0, rect.center().y - text.size().y / 2.0), text, color);
     };
     let row = ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
@@ -672,16 +689,17 @@ fn statistics(ui: &mut egui::Ui, r: &Report, drops: u32) {
         } else {
             format!("{}:{:02}", s / 60, s % 60)
         };
-        part(ui, format!("Connected {time}"), false);
+        part(ui, Icon::Clock, "Connected", time, false);
         let ping = r.ping.as_secs_f32() * 1000.0;
-        part(ui, if ping < 1.0 { "Ping <1 ms".into() } else { format!("Ping {ping:.0} ms") }, ping > 150.0);
+        let text = if ping < 1.0 { "<1 ms".into() } else { format!("{ping:.0} ms") };
+        part(ui, Icon::Signal, "Ping", text, ping > 150.0);
         let incoming = r.loss_in.map_or("–".into(), |l| format!("{:.1}%", l * 100.0));
-        let worst = r.loss_out.max(r.loss_in.unwrap_or(0.0));
-        part(ui, format!("Loss {:.1}% out, {incoming} in", r.loss_out * 100.0), worst > 0.03);
+        part(ui, Icon::Up, "Loss out", format!("{:.1}%", r.loss_out * 100.0), r.loss_out > 0.03);
+        part(ui, Icon::Down, "Loss in", incoming, r.loss_in.is_some_and(|l| l > 0.03));
     });
     row.response.on_hover_ui(|ui| {
-        ui.label("Packet loss over the last 30 seconds.");
-        ui.label("Out: what you send. In: other people's voices, shown once someone talks.");
+        ui.label("Time connected, ping, and packet loss over the last 30 seconds.");
+        ui.label("Up: what you send. Down: other people's voices, shown once someone talks.");
         ui.label(match drops {
             0 => "The connection has not dropped.".to_owned(),
             1 => "The connection dropped once and was restored.".to_owned(),

@@ -3,8 +3,10 @@
 ## 0.1.1
 
 - A new look, light or dark as in Windows' settings: channels as cards, everybody's state in
-  one column, settings in groups. Everybody's ping is next to their name. A **Join** button appears on channels under the pointer
-  (double-clicking still works), and Enter connects.
+  one column, settings in groups. Everybody's ping is next to their name. An arrow to join appears on
+  channels under the pointer (double-clicking still works), and Enter connects.
+- Icons instead of words for who is in the game or muted, and for the buttons. Pointing at
+  one tells what it means.
 - Clearer voices: Opus now runs in its full-band mode at 64 kbit/s. Servers can choose the
   rate with `voice_kbps`.
 - Servers can allow only push to talk, with `voice_activation = false`.
