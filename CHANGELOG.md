@@ -1,5 +1,10 @@
 # Changes
 
+## 0.2.1
+
+- ACRE2 2.15.0.1066. Messages and sound are the same as with 2.14, which still works: CRATE
+  finds out from Arma's log which of the two is installed.
+
 ## 0.2.0
 
 **Clients and servers have to be updated together.** 0.2 does not work with 0.1, and says so.

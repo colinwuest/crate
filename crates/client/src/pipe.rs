@@ -1,8 +1,10 @@
 //! The two named pipes through which the ACRE2 game extension talks to its voice
 //! plugin. We are the server side, as the TeamSpeak plugin was.
 
+use crate::arma;
 use crate::state::Shared;
 use anyhow::{bail, Result};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -18,6 +20,8 @@ pub struct Names {
     pub from_us: String,
     /// The game writes, we read.
     pub to_us: String,
+    /// Where the game writes its log.
+    pub logs: Option<PathBuf>,
 }
 
 impl Default for Names {
@@ -25,10 +29,18 @@ impl Default for Names {
         // To run beside a game without getting in its way; not in what people download.
         #[cfg(debug_assertions)]
         if let Ok(name) = std::env::var("CRATE_PIPES") {
-            return Self { from_us: format!(r"\\.\pipe\{name}_from"), to_us: format!(r"\\.\pipe\{name}_to") };
+            return Self {
+                from_us: format!(r"\\.\pipe\{name}_from"),
+                to_us: format!(r"\\.\pipe\{name}_to"),
+                logs: None,
+            };
         }
         // Fixed by the extension DLL inside the mod.
-        Self { from_us: r"\\.\pipe\acre_comm_pipe_fromTS".into(), to_us: r"\\.\pipe\acre_comm_pipe_toTS".into() }
+        Self {
+            from_us: r"\\.\pipe\acre_comm_pipe_fromTS".into(),
+            to_us: r"\\.\pipe\acre_comm_pipe_toTS".into(),
+            logs: arma::logs(),
+        }
     }
 }
 
@@ -164,10 +176,15 @@ fn serve(state: &Shared, names: &Names, stop: &AtomicBool) -> Result<()> {
         to_us.set_blocking(true);
         let (sender, receiver) = sync_channel::<String>(4096);
         let (heard, news) = channel();
+        let version = names.logs.as_deref().and_then(arma::acre_version);
         std::thread::scope(|scope| {
             scope.spawn(|| write_all(&from_us, receiver));
             scope.spawn(|| watch(&to_us, news));
-            state.lock().on_game_connected(sender);
+            {
+                let mut s = state.lock();
+                s.on_game_connected(sender);
+                s.engine.on_mod_version(version.as_deref().unwrap_or_default());
+            }
             while let Some(message) = to_us.read() {
                 let _ = heard.send(());
                 state.lock().on_game_message(&message);
@@ -250,7 +267,7 @@ mod tests {
     fn two_programs_cannot_both_serve_the_game() {
         assert!(Names::default().to_us.ends_with("acre_comm_pipe_toTS"));
         let name = |n: &str| format!(r"\\.\pipe\acre_twice_{}_{n}", std::process::id());
-        let names = Names { from_us: name("from"), to_us: name("to") };
+        let names = Names { from_us: name("from"), to_us: name("to"), logs: None };
         let first = Pipe::create(&names.to_us).unwrap();
         let state = State::new(Config::default(), None).shared();
         let stop = Arc::new(AtomicBool::new(false));

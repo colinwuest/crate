@@ -1,5 +1,6 @@
 //! The desktop voice client: everything except how it starts.
 
+pub mod arma;
 pub mod audio;
 pub mod codec;
 pub mod config;

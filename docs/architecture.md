@@ -60,7 +60,11 @@ Outside a mission, everyone in a channel simply hears each other.
 The mod asks for the plugin's version and complains about any but its own, without saying
 which it has. Mods since 2.10 follow up at once with questions about the voice server,
 which 2.9 does not have. The engine therefore holds its answer back until the next message
-arrives. Newer mods are told 2.14.0.1064, others 2.9.0.1042.
+arrives, and tells mods that ask no such questions 2.9.0.1042.
+
+2.14 and 2.15 say exactly the same. Arma's log, in `%LOCALAPPDATA%\Arma 3`, names the version
+of each extension it loads, so the client looks there when the game connects. Without a log
+from the last hour, or with a version CRATE does not know, the answer is 2.15.0.1066.
 
 What differs in sound: since 2.9.1 loudspeakers have less bass, and later versions have an
 option to turn radio static off.

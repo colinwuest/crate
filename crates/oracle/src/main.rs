@@ -357,12 +357,16 @@ mod windows {
         unsafe { timeBeginPeriod(1) };
         let args: Vec<String> = std::env::args().collect();
         let outputs = args.get(2).map_or(2, |a| a.parse().unwrap());
-        let newer = std::fs::read(&args[1]).unwrap().windows(17).any(|w| w == b"getVOIPServerName");
+        let plugin = std::fs::read(&args[1]).unwrap();
+        let contains = |text: &str| plugin.windows(text.len()).any(|w| w == text.as_bytes());
+        let newer = contains("getVOIPServerName");
+        let version = acre_core::VERSIONS.into_iter().find(|v| contains(v)).expect("a version we support");
         let mut ours = Engine::new(Settings::default());
         ours.on_voice_connected(ME);
         ours.on_game_connected();
+        ours.on_mod_version(version);
         let mut t = Bench { original: Original::start(&args[1], outputs), ours, outputs, failures: 0 };
-        println!("== {outputs} output channels, {} plugin", if newer { "newer" } else { "2.9" });
+        println!("== {outputs} output channels, plugin {version}");
 
         // ---- messages
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

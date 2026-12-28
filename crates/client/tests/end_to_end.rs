@@ -229,15 +229,21 @@ fn a_session() {
     let named = |n: &str| pipe::Names {
         from_us: format!(r"\\.\pipe\acre_e2e_{run}_{n}_from"),
         to_us: format!(r"\\.\pipe\acre_e2e_{run}_{n}_to"),
+        logs: None,
     };
     let dll = std::env::var("ACRE_ARMA_DLL").ok();
     let alice_pipes = if dll.is_some() {
         let stem = std::env::var("ACRE_PIPES").unwrap_or("acre_comm_pipe".into());
-        pipe::Names { from_us: format!(r"\\.\pipe\{stem}_fromTS"), to_us: format!(r"\\.\pipe\{stem}_toTS") }
+        pipe::Names { from_us: format!(r"\\.\pipe\{stem}_fromTS"), to_us: format!(r"\\.\pipe\{stem}_toTS"), logs: None }
     } else {
         named("alice")
     };
-    let bob_pipes = named("bob");
+    // Arma's log tells which of the newer mods Bob has.
+    let logs = std::env::temp_dir().join(format!("crate-e2e-logs-{run}"));
+    std::fs::create_dir_all(&logs).unwrap();
+    let line = r"CallExtension loaded: ACRE2Arma (D:\@acre2\ACRE2Arma_x64.dll) [2.14.0.1064]";
+    std::fs::write(logs.join("arma3_x64_today.rpt"), line).unwrap();
+    let bob_pipes = pipe::Names { logs: Some(logs.clone()), ..named("bob") };
     let alice = Player::new("Alice", address, &alice_pipes);
     let mut bob = Player::new("Bob", address, &bob_pipes);
     let (a, b) = (alice.id(), bob.id());
@@ -297,6 +303,7 @@ fn a_session() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(bob_game.expect("handleGetPluginVersion"), "handleGetPluginVersion:2.14.0.1064");
+    std::fs::remove_dir_all(&logs).unwrap();
     assert_eq!(bob_game.expect("handleGetVOIPChannelName"), "handleGetVOIPChannelName:ACRE");
     assert!(bob_game.expect("handleGetVOIPServerName").len() > "handleGetVOIPServerName:".len());
     assert!(bob_game.expect("handleGetVOIPServerUID").len() > 40);
@@ -469,6 +476,7 @@ fn a_bad_connection() {
     let names = |n: &str| pipe::Names {
         from_us: format!(r"\\.\pipe\acre_bad_{n}_from"),
         to_us: format!(r"\\.\pipe\acre_bad_{n}_to"),
+        logs: None,
     };
     let alice = Player::new("Alice", rough_line(server.address, loss.clone()), &names("alice"));
     let mut bob = Player::new("Bob", server.address, &names("bob"));
@@ -546,7 +554,8 @@ fn a_test_voice() {
     use acre_client::test_voice::TestVoice;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = serve(&runtime, ([127, 0, 0, 1], 0).into(), &Identity::generate().unwrap()).unwrap();
-    let names = pipe::Names { from_us: r"\\.\pipe\acre_solo_from".into(), to_us: r"\\.\pipe\acre_solo_to".into() };
+    let names =
+        pipe::Names { from_us: r"\\.\pipe\acre_solo_from".into(), to_us: r"\\.\pipe\acre_solo_to".into(), logs: None };
     let mut me = Player::new("Me", server.address, &names);
     let mut game = Game::stand_in(&names);
     game.send("getClientID:2:3,765,");
@@ -610,6 +619,7 @@ fn everyone_is_equally_loud() {
         let names = |n: &str| pipe::Names {
             from_us: format!(r"\\.\pipe\acre_l{automatic}{scale}{n}f"),
             to_us: format!(r"\\.\pipe\acre_l{automatic}{scale}{n}t"),
+            logs: None,
         };
         let me = Player::new("Listener", server.address, &names("a"));
         let mut other = Player::new("Talker", server.address, &names("b"));
@@ -659,6 +669,7 @@ fn a_full_server() {
     let names = pipe::Names {
         from_us: format!(r"\\.\pipe\acre_full_{}_from", std::process::id()),
         to_us: format!(r"\\.\pipe\acre_full_{}_to", std::process::id()),
+        logs: None,
     };
     let alice = Player::new("Alice", server.address, &names);
     let mut game = Game::stand_in(&names);

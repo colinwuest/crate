@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [2.9.0.1042, 2.14.0.1064]
+        version: [2.9.0.1042, 2.14.0.1064, 2.15.0.1066]
     steps:
       - uses: actions/checkout@v7
       - shell: bash

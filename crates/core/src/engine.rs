@@ -1,7 +1,7 @@
 use crate::dsp::{self, Babel, Radio, Rng};
 use crate::msg::Message;
 use crate::spatial::{Falloff, Listener, Source, Spatializer};
-use crate::{sound, NEW_VERSION, OLD_VERSION};
+use crate::{sound, NEW_VERSION, OLD_VERSION, VERSIONS};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
@@ -153,6 +153,8 @@ pub struct Engine {
     connected: bool,
     /// Whether this is a mod newer than 2.9, once it has given itself away.
     newer: Option<bool>,
+    /// The exact version of a newer mod, from elsewhere, as it does not tell.
+    installed: Option<&'static str>,
     /// It asked for our version and has not been answered.
     version_asked: bool,
     /// Set by the mod during briefing: voices pass through unprocessed.
@@ -186,6 +188,7 @@ impl Engine {
             whereabouts: Whereabouts::default(),
             connected: false,
             newer: None,
+            installed: None,
             version_asked: false,
             bypass: false,
             curve_model: 0,
@@ -251,7 +254,20 @@ impl Engine {
 
     /// The mod's version as far as it can be told, once known.
     pub fn mod_version(&self) -> Option<&'static str> {
-        self.newer.filter(|_| self.connected).map(|n| if n { NEW_VERSION } else { OLD_VERSION })
+        self.newer.filter(|_| self.connected).map(|newer| self.version(newer))
+    }
+
+    fn version(&self, newer: bool) -> &'static str {
+        if newer {
+            self.installed.unwrap_or(NEW_VERSION)
+        } else {
+            OLD_VERSION
+        }
+    }
+
+    /// Call after `on_game_connected` if the mod's version is known.
+    pub fn on_mod_version(&mut self, version: &str) {
+        self.installed = VERSIONS[1..].iter().find(|v| **v == version).copied();
     }
 
     /// Whether ACRE decides who is heard, rather than plain voice chat.
@@ -277,6 +293,7 @@ impl Engine {
     pub fn on_game_connected(&mut self) {
         self.connected = true;
         self.newer = None;
+        self.installed = None;
         self.version_asked = false;
         self.bypass = false;
         self.silenced = false;
@@ -480,7 +497,7 @@ impl Engine {
 
     fn tell_version(&mut self) {
         self.version_asked = false;
-        let version = if self.newer == Some(true) { NEW_VERSION } else { OLD_VERSION };
+        let version = self.version(self.newer == Some(true));
         self.actions.push(Action::Game(format!("handleGetPluginVersion:{version}")));
     }
 
@@ -793,7 +810,7 @@ mod tests {
     #[test]
     fn each_mod_hears_its_own_version() {
         let old = "handleGetPluginVersion:2.9.0.1042";
-        let new = "handleGetPluginVersion:2.14.0.1064";
+        let new = "handleGetPluginVersion:2.15.0.1066";
         let mut e = engine();
         e.on_game_message("getPluginVersion:,");
         assert_eq!((game(&mut e), e.mod_version()), (vec![], None));
@@ -837,6 +854,25 @@ mod tests {
             e.on_game_message(m);
         }
         assert_eq!(game(&mut e), [old, old]);
+
+        // Versions that ask the same questions are told apart by who knows.
+        for (installed, told) in [
+            ("2.14.0.1064", "2.14.0.1064"),
+            ("2.15.0.1066", "2.15.0.1066"),
+            ("2.16.0.1", "2.15.0.1066"),
+            ("2.9.0.1042", "2.15.0.1066"),
+        ] {
+            let mut e = engine();
+            e.on_mod_version(installed);
+            e.on_game_message("getPluginVersion:,");
+            e.on_game_message("getVOIPChannelName:");
+            assert_eq!(game(&mut e)[0], format!("handleGetPluginVersion:{told}"));
+            assert_eq!(e.mod_version(), Some(told));
+            // The next game may have another.
+            e.on_game_connected();
+            e.on_game_message("getVOIPChannelName:");
+            assert_eq!(e.mod_version(), Some("2.15.0.1066"));
+        }
     }
 
     #[test]
