@@ -3,7 +3,8 @@
 //!     cargo run -p acre-client --example scene -- main light
 //!     cargo run -p acre-client --example scene -- settings dark picture.png
 //!
-//! What to show: main, settings, login, connecting, trouble or setup. With a file name, it
+//! What to show: main, settings, strict (settings where
+//! only push to talk is allowed), login, connecting, trouble or setup. With a file name, it
 //! saves a picture there and ends. It uses neither Arma's connection nor any sound device.
 
 use acre_client::codec::{Encoder, PACKET};
@@ -70,6 +71,7 @@ fn main() -> eframe::Result {
         listen: ([127, 0, 0, 1], 0).into(),
         name: "Example Group".into(),
         password: String::new(),
+        voice_activation: screen != "strict",
         channels: vec![channel("Lobby", ""), channel("ACRE", ""), channel("Staff", "secret")],
         ..Default::default()
     };
@@ -95,7 +97,7 @@ fn main() -> eframe::Result {
     let (game, messages) = std::sync::mpsc::sync_channel(1000);
     std::thread::spawn(move || messages.into_iter().for_each(drop));
 
-    if matches!(screen.as_str(), "main" | "settings" | "trouble") {
+    if matches!(screen.as_str(), "main" | "settings" | "strict" | "trouble") {
         for (name, country, loss, in_game, talking) in PEOPLE {
             runtime.spawn(async move {
                 let mut dummy = Dummy::join(&endpoint().unwrap(), address, name, "", EXTRAS).await.unwrap();
@@ -151,7 +153,7 @@ fn main() -> eframe::Result {
 
     let size = match screen.as_str() {
         "setup" => [280.0, 300.0],
-        "settings" => [420.0, 960.0], // all of them
+        "settings" | "strict" => [420.0, 960.0], // all of them
         _ => [420.0, 620.0],
     };
     let mut show: Box<dyn FnMut(&mut egui::Ui)> = if screen == "setup" {
@@ -161,7 +163,7 @@ fn main() -> eframe::Result {
         Box::new(move |ui| window.show(ui))
     } else {
         let mut app = App::new("nothing.exe".into(), state, network, update);
-        if screen == "settings" {
+        if matches!(screen.as_str(), "settings" | "strict") {
             app.toggle_settings();
         }
         Box::new(move |ui| app.show(ui))

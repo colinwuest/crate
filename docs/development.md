@@ -69,7 +69,7 @@ happens when Windows itself refuses something.
     cargo run -p acre-client --example scene -- main dark
 
 shows the window with an invented server and players in it, without Arma or a sound device.
-Others are `settings`, `login`, `connecting`, `trouble` and `setup`, each `light` or `dark`.
+Others are `settings`, `strict` (settings where only push to talk is allowed), `login`, `connecting`, `trouble` and `setup`, each `light` or `dark`.
 With a file name at the end it saves a picture, as for those in `docs/images`.
 
 ### Many players

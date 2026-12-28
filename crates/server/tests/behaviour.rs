@@ -108,7 +108,7 @@ async fn earlier_clients_get_only_what_they_know() {
         let mut people = false;
         loop {
             match early.hear().await.unwrap().expect("the status comes last") {
-                ToClient::Bitrate(_) => panic!("level {level} does not know this"),
+                ToClient::Bitrate(_) | ToClient::VoiceActivation(_) => panic!("level {level} does not know this"),
                 ToClient::People(_) => people = true,
                 ToClient::Status { .. } => break,
                 _ => {}
@@ -396,4 +396,18 @@ async fn a_bad_line_does_not_delay_voices() {
     println!("{:.1} % arrived, the slowest twentieth after {late} ms or more", arrived * 100.0);
     assert!(arrived > 0.92, "{arrived}");
     assert!(late < 100, "{late} ms");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_can_insist_on_push_to_talk() {
+    let rule = |m: &ToClient| if let ToClient::VoiceActivation(allowed) = m { Some(*allowed) } else { None };
+    assert!(join(start(config()), "Ann").await.wait(rule).await.unwrap());
+    let strict: Config =
+        toml::from_str("password = \"sesame\"\nvoice_activation = false\nlisten = \"127.0.0.1:0\"").unwrap();
+    let server = start(strict);
+    assert!(!join(server, "Ann").await.wait(rule).await.unwrap());
+    // Earlier clients can only be asked.
+    let mut early = Dummy::join(&endpoint().unwrap(), server, "Early", "sesame", PEOPLE).await.unwrap();
+    let asked = early.wait(|m| if let ToClient::Notice(n) = m { Some(n.clone()) } else { None }).await.unwrap();
+    assert!(asked.contains("Only push to talk"), "{asked}");
 }

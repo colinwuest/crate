@@ -74,7 +74,7 @@ The window is light or dark as chosen in Windows' settings, under *Personalisati
 | Voice volume | How loud everything is for you |
 | Automatic volume | Brings your voice to the same loudness as everyone else's before it is sent. It takes about a second of speech to settle. Without it you get a slider, *Mic volume* |
 | Remove background noise | Such as fans and keyboards |
-| Talking | Push to talk, or voice activation with adjustable sensitivity |
+| Talking | Push to talk, or voice activation with adjustable sensitivity. Some servers allow only push to talk |
 | Mute mic key, Mute sound key | Work while Arma is in front |
 | Flag | What others see next to your name |
 | Install updates automatically | Look for new versions and install them, see above |

@@ -34,6 +34,7 @@ most 4 KiB to the server and 256 KiB to the client.
 | `Notice` | Text to show |
 | `People`\* | Country and quality of one or more users, collected for up to 250 ms |
 | `Bitrate`\*\* | Bits per second to spend on a voice |
+| `VoiceActivation`\*\* | Whether it is allowed; if not, only push to talk |
 
 `Plugin` messages must start with `ext_` and be about the sender's own id, or they are
 dropped.

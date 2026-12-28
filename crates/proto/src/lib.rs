@@ -107,8 +107,8 @@ pub struct Person {
 pub const EXTRAS: u8 = 2;
 /// Level of `Country`, `Quality` and `People`.
 pub const PEOPLE: u8 = 1;
-/// Level of `Bitrate`.
-pub const BITRATE: u8 = 2;
+/// Level of what the server decides for everyone: `Bitrate` and `VoiceActivation`.
+pub const RULES: u8 = 2;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum ToServer {
@@ -155,9 +155,11 @@ pub enum ToClient {
     Notice(String),
     // From level PEOPLE:
     People(Vec<Person>),
-    // From level BITRATE:
+    // From level RULES:
     /// How many bits a second everyone is to spend on their voice.
     Bitrate(u32),
+    /// Whether that is allowed, or everyone has to push to talk.
+    VoiceActivation(bool),
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Bytes {

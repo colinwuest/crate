@@ -116,14 +116,25 @@ fn serve(runtime: &Runtime) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
 }
 
 fn serve_with(runtime: &Runtime, channels: &[(&str, &str)]) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
+    let config = acre_server::Config { channels: named(channels), ..rules() };
+    run(runtime, config)
+}
+
+fn named(channels: &[(&str, &str)]) -> Vec<ChannelConfig> {
     let channel = |(n, p): &(&str, &str)| ChannelConfig { name: (*n).into(), password: (*p).into() };
-    let config = acre_server::Config {
+    channels.iter().map(channel).collect()
+}
+
+fn rules() -> acre_server::Config {
+    acre_server::Config {
         listen: ([127, 0, 0, 1], 0).into(),
         name: "Our server".into(),
         password: "sesame".into(),
-        channels: channels.iter().map(channel).collect(),
         ..Default::default()
-    };
+    }
+}
+
+fn run(runtime: &Runtime, config: acre_server::Config) -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
     let _guard = runtime.enter();
     let server = Server::bind(config, &Identity::generate().unwrap()).unwrap();
     let address = server.local_addr().unwrap();
@@ -590,4 +601,48 @@ fn everything_there_is_to_say_about_the_connection() {
     ann.state.lock().config.server = "nobody.invalid".into();
     network.connect();
     ann.wait_for("cannot find");
+}
+
+#[test]
+fn the_server_may_allow_only_push_to_talk() {
+    let runtime = Runtime::new().unwrap();
+    let (server, _stop) = run(&runtime, acre_server::Config { voice_activation: false, ..rules() });
+    let mut ann = Robot::new(Config {
+        name: "Ann".into(),
+        server: server.to_string(),
+        password: "sesame".into(),
+        activation: Activation::Voice,
+        ..Config::default()
+    });
+    assert!(!ann.sees("No push-to-talk key yet"));
+    ann.click("Connect");
+    ann.wait_for("Our server");
+    ann.wait_for("No push-to-talk key yet");
+    ann.look(); // that line has moved the buttons
+    ann.click("Settings");
+    assert!(ann.sees("This server allows only push to talk."));
+    ann.click("Voice activation");
+    ann.click("Push to talk");
+    assert_eq!(ann.config().activation, Activation::Voice, "their own choice, for other servers");
+
+    // Speech alone opens nothing, the key does.
+    assert!(!ann.state.lock().microphone_open(true));
+    ann.state.lock().talk_key_down = true;
+    assert!(ann.state.lock().microphone_open(false));
+    ann.state.lock().talk_key_down = false;
+    ann.click("Disconnect");
+    ann.wait_for("Voice activation");
+    assert!(!ann.sees("This server allows only push to talk."));
+    assert_eq!(ann.state.lock().activation(), Activation::Voice);
+}
+
+#[test]
+fn warnings_leave_room_for_the_rest() {
+    let mut ann = Robot::new(Config { name: "Ann".into(), ..Config::default() });
+    ann.state.lock().warn("Something that takes many words to explain, and therefore more than one line. ".repeat(2));
+    ann.look();
+    let text = ann.window.get_by_label_contains("Something that").rect();
+    let (ok, field) = (ann.window.get_by_label("OK").rect(), ann.window.get_by_label("Connect").rect());
+    assert!(text.height() > 30.0 && text.height() < 100.0 && text.right() < ok.left(), "{text:?} {ok:?}");
+    assert!(field.top() > text.bottom() && field.bottom() < 700.0, "{field:?}");
 }

@@ -61,7 +61,7 @@ impl Microphone {
             let s = self.state.lock();
             let c = &s.config;
             let gain = if c.automatic_gain { 1.0 } else { c.microphone_gain };
-            (c.automatic_gain, gain, c.noise_suppression, c.activation == Activation::Voice, c.voice_threshold)
+            (c.automatic_gain, gain, c.noise_suppression, s.activation() == Activation::Voice, c.voice_threshold)
         };
         let loud: Vec<f32> = raw.iter().map(|s| (s * gain * 32_767.0).clamp(-32_768.0, 32_767.0)).collect();
         let level = (loud.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt() / 32_768.0;

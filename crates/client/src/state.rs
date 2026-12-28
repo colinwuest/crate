@@ -96,6 +96,8 @@ pub struct State {
     pub transmitting: bool,
     /// What the server wants a voice to take, in bits per second.
     pub voice_bitrate: i32,
+    /// Whether the server allows it.
+    pub voice_activation: bool,
     /// Loudness of the microphone, 0 to 1, and how speech-like it is.
     pub input_level: f32,
     pub input_speech: f32,
@@ -143,6 +145,7 @@ impl State {
             talk_key_down: false,
             transmitting: false,
             voice_bitrate: codec::BITRATE,
+            voice_activation: true,
             input_level: 0.0,
             input_speech: 0.0,
             problems,
@@ -180,8 +183,16 @@ impl State {
 
     pub fn save_config(&mut self) {
         if let Some(Err(e)) = self.config_path.as_ref().map(|p| self.config.save(p)) {
-            self.notice(format!("Settings could not be saved: {e:#}"));
+            self.warn(format!("Settings could not be saved: {e:#}"));
         }
+    }
+
+    /// The user's choice, as far as the server they are on allows it.
+    pub fn activation(&self) -> Activation {
+        if self.online().is_some() && !self.voice_activation {
+            return Activation::PushToTalk;
+        }
+        self.config.activation
     }
 
     pub fn online(&self) -> Option<&Online> {
@@ -373,6 +384,7 @@ impl State {
         online.introduce(self.config.country.country());
         self.link = Link::Online(online);
         self.voice_bitrate = codec::BITRATE;
+        self.voice_activation = true;
         if level < PEOPLE {
             self.notice(
                 "This server is an earlier version and does not pass on other people's flags and connection quality.",
@@ -466,6 +478,7 @@ impl State {
             ToClient::Plugin { from, text } => self.on_peer_message(from, text),
             ToClient::Notice(text) => self.warn(text),
             ToClient::Bitrate(bits) => self.voice_bitrate = bits.min(i32::MAX as u32) as i32,
+            ToClient::VoiceActivation(allowed) => self.voice_activation = allowed,
             ToClient::Welcome { .. } | ToClient::Refused(_) => {}
         }
         self.settle();
@@ -531,7 +544,7 @@ impl State {
     /// Decides whether this moment of microphone input goes out.
     pub fn microphone_open(&mut self, speech: bool) -> bool {
         let able = !self.microphone_muted && !self.sound_muted && !self.engine.is_silenced() && self.online().is_some();
-        let (direct, send) = match self.config.activation {
+        let (direct, send) = match self.activation() {
             Activation::PushToTalk => (self.talk_key_down, self.talk_key_down || self.engine.wants_microphone()),
             Activation::Voice => (speech, speech),
         };

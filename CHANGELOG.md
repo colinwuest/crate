@@ -7,6 +7,7 @@
   (double-clicking still works), and Enter connects.
 - Clearer voices: Opus now runs in its full-band mode at 64 kbit/s. Servers can choose the
   rate with `voice_kbps`.
+- Servers can allow only push to talk, with `voice_activation = false`.
 - Security: passwords can no longer be guessed quickly, one address cannot block the
   server's door, flooding cuts off only the one who does it, and names cannot contain
   invisible characters. The client ignores voices of people it was not told about, limits

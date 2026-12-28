@@ -32,6 +32,8 @@ pub struct Config {
     pub check_for_updates: bool,
     /// Bandwidth of one voice, 24 to 160 kbit/s.
     pub voice_kbps: u32,
+    /// If not, everyone has to push to talk.
+    pub voice_activation: bool,
     /// The first channel is where people arrive.
     pub channels: Vec<ChannelConfig>,
 }
@@ -53,6 +55,7 @@ impl Default for Config {
             max_users: 128,
             check_for_updates: true,
             voice_kbps: 64,
+            voice_activation: true,
             channels: vec![channel("Lobby"), channel("ACRE")],
         }
     }
@@ -534,8 +537,13 @@ fn admit(
     if level >= PEOPLE {
         Shared::tell(&peer, &encode(&ToClient::People(peers.values().map(|p| p.about).collect())));
     }
-    if level >= BITRATE {
+    if level >= RULES {
         Shared::tell(&peer, &encode(&ToClient::Bitrate(shared.config.voice_kbps.clamp(24, 160) * 1000)));
+        Shared::tell(&peer, &encode(&ToClient::VoiceActivation(shared.config.voice_activation)));
+    } else if !shared.config.voice_activation {
+        let please =
+            "Only push to talk is allowed on this server. Please update CRATE, and do not use voice activation.";
+        Shared::tell(&peer, &encode(&ToClient::Notice(please.into())));
     }
     peers.insert(id, peer);
     Ok(id)

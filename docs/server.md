@@ -31,6 +31,7 @@ password = "choose one"
 max_users = 128
 check_for_updates = true     # only says so; see below
 voice_kbps = 64              # quality of voices, 24 to 160; see "Bandwidth"
+voice_activation = true      # false: everyone has to use push to talk
 
 [[channels]]                 # people arrive in the first channel
 name = "Lobby"
@@ -43,7 +44,13 @@ name = "Staff"
 password = "another one"     # optional
 ```
 
-Without a password, anyone who finds the server can join.
+Without a password, anyone who finds the server can join. Changes take effect when the
+server is started again.
+
+Clients set themselves to `voice_kbps` and `voice_activation` when they connect; nobody can
+choose otherwise in Settings. CRATE 0.1.0 knows neither: it always sends its own quality,
+and is only asked in words not to use voice activation. The server cannot tell what opened
+a microphone, so a modified client could get around that too.
 
 ## Which channel a mission uses
 

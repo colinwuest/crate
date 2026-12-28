@@ -61,6 +61,9 @@ struct View {
     drops: u32,
     problems: Vec<(&'static str, String)>,
     warning: Option<String>,
+    /// The one in effect, and whether there is a choice.
+    activation: Activation,
+    voice_activation: bool,
 }
 
 impl App {
@@ -104,6 +107,8 @@ impl App {
             report: s.online().map(|o| o.report()),
             retry_in: s.retry_at.map(|t| t.saturating_duration_since(Instant::now()).as_secs() + 1),
             drops: s.drops,
+            activation: s.activation(),
+            voice_activation: s.voice_activation || s.online().is_none(),
             problems: s.problems.iter().map(|(k, v)| (*k, v.clone())).collect(),
             warning: s.warning.as_ref().filter(|w| w.1.elapsed() < WARNING).map(|w| w.0.clone()),
         };
@@ -365,7 +370,7 @@ impl App {
 
     fn controls(&mut self, ui: &mut egui::Ui, c: &Config, v: &View) {
         let look = look(ui);
-        if c.activation == Activation::PushToTalk && c.talk_key.is_none() {
+        if v.activation == Activation::PushToTalk && c.talk_key.is_none() {
             ui.colored_label(look.red, "No push-to-talk key yet: choose one in Settings.");
         }
         ui.horizontal(|ui| {
@@ -432,13 +437,17 @@ impl App {
             ui.horizontal(|ui| {
                 let size = vec2((ui.available_width() - ui.spacing().item_spacing.x) / 2.0, 32.0);
                 for (way, text) in [(Activation::PushToTalk, "Push to talk"), (Activation::Voice, "Voice activation")] {
-                    let button = egui::Button::selectable(c.activation == way, text).frame_when_inactive(true);
-                    if ui.add(button.min_size(size)).clicked() {
+                    let button = egui::Button::selectable(v.activation == way, text).frame_when_inactive(true);
+                    let possible = way == Activation::PushToTalk || v.voice_activation;
+                    if ui.add_enabled(possible, button.min_size(size)).clicked() && v.voice_activation {
                         c.activation = way;
                     }
                 }
             });
-            if c.activation == Activation::Voice {
+            if !v.voice_activation {
+                ui.label(RichText::new("This server allows only push to talk.").small().color(look.yellow));
+            }
+            if v.activation == Activation::Voice {
                 line(ui, "Sensitivity", |ui| {
                     let mut ease = 1.0 - c.voice_threshold;
                     ui.add(egui::Slider::new(&mut ease, 0.02..=0.95).show_value(false));
