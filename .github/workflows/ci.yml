@@ -42,8 +42,9 @@ jobs:
       - name: Tests, and how much of the code they run
         # Less than at home: there is no sound card, and no graphics for the real window.
         run: |
-          cargo llvm-cov --locked --workspace --exclude acre-oracle --lcov --output-path "$env:RUNNER_TEMP/lcov.info"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $log = "$env:RUNNER_TEMP/tests.log"
+          cargo llvm-cov --no-fail-fast --locked --workspace --exclude acre-oracle --lcov --output-path "$env:RUNNER_TEMP/lcov.info" 2>&1 | Tee-Object $log
+          if ($LASTEXITCODE) { python tools/failures.py $log; exit 1 }
           python tools/coverage.py "$env:RUNNER_TEMP/lcov.info" 90
       - name: Licences of libraries
         run: |
