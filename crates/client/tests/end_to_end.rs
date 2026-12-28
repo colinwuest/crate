@@ -710,6 +710,11 @@ fn a_full_server() {
     let start = Instant::now();
     let (mut times, mut loudness) = (Vec::new(), 0f64);
     for n in 0..300u32 {
+        // As the real game does. On a slow machine this takes long enough to pass for the
+        // end of the mission otherwise.
+        if n % 50 == 0 {
+            game.send("ping:");
+        }
         if n % 2 == 0 {
             let hum: [i16; PACKET] =
                 std::array::from_fn(|i| (((n as usize / 2 * PACKET + i) as f32 * 0.04).sin() * 3000.0) as i16);
