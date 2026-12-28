@@ -42,6 +42,15 @@ jobs:
           curl -fsSL --retry 3 -o acre2.zip "https://github.com/IDI-Systems/acre2/releases/download/v$v/acre2_$v.zip"
           7z e acre2.zip -ooriginal -r acre2_win64.dll ACRE2Arma_x64.dll -y
           ls -l original
+      - name: Get the DirectX library it needs
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o directx.exe https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe
+          7z e directx.exe -odirectx Feb2010_X3DAudio_x64.cab -y
+          7z e directx/Feb2010_X3DAudio_x64.cab -odirectx X3DAudio1_7.dll -y
+          test -f directx/X3DAudio1_7.dll
+          cygpath -w "$PWD/directx" >> "$GITHUB_PATH"
       - name: Compare messages and sound
         shell: bash
         run: |

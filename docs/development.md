@@ -56,6 +56,9 @@ languages, sounds and more.
 
 Use a copy of `acre2_win64.dll` from the mod's `plugin` folder. The second value is the
 number of output channels: 2, 6 or 8. It recognises 2.9 and later versions by itself.
+The original also needs `X3DAudio1_7.dll` from Microsoft's
+[DirectX End-User Runtimes (June 2010)](https://www.microsoft.com/en-us/download/details.aspx?id=8109).
+A PC with Arma 3 normally has it.
 
 **Run this after any change to `crates/core`.** The original's DLLs are not part of this
 repository; take them from [ACRE2's releases](https://github.com/IDI-Systems/acre2/releases).
