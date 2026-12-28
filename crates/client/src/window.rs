@@ -385,12 +385,13 @@ impl App {
             theme::sign(ui, color, text);
             ui.add_space(8.0);
             if v.in_game {
-                theme::sign(ui, look.green, "Arma connected");
+                theme::sign(ui, look.green, "Arma 3 connected");
                 if let Some(version) = v.mod_version {
-                    ui.weak(format!("ACRE2 {version}"));
+                    let version = RichText::new(format!("ACRE2 {version}")).weak();
+                    ui.add(egui::Label::new(version).truncate());
                 }
             } else {
-                theme::sign(ui, look.weak, "Waiting for Arma");
+                theme::sign(ui, look.weak, "Waiting for Arma 3");
             }
         });
         ui.horizontal(|ui| {
@@ -721,17 +722,22 @@ impl App {
         }
         let panel = egui::Panel::bottom("controls").frame(space.fill(look(ui).card)).show_separator_line(false);
         panel.show(ui, |ui| self.controls(ui, &before, &view));
+        if self.settings_open {
+            // Outside of what scrolls, so that it is always there.
+            let panel = egui::Panel::bottom("close").frame(space).show_separator_line(false);
+            panel.show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    let button = egui::Button::new("Close settings").min_size(vec2(ui.available_width(), 34.0));
+                    if ui.add(button).clicked() {
+                        self.toggle_settings();
+                    }
+                });
+            });
+        }
         egui::CentralPanel::default().frame(space).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 if self.settings_open {
-                    ui.horizontal(|ui| {
-                        ui.label(theme::heading("Settings"));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Done").clicked() {
-                                self.toggle_settings();
-                            }
-                        });
-                    });
+                    ui.label(theme::heading("Settings"));
                     self.settings(ui, &mut config, &view);
                 } else if view.online.is_some() {
                     self.channels(ui, &mut config, &view);

@@ -162,7 +162,7 @@ fn an_evening() {
     say(2, ToServer::Status(Status { sound_muted: true, ..Status::default() }));
 
     let mut ann = Robot::new(Config { password: "sesame".into(), ..Config::default() });
-    assert!(ann.sees("No push-to-talk key yet") && ann.sees("Waiting for Arma") && ann.sees("Not talking"));
+    assert!(ann.sees("No push-to-talk key yet") && ann.sees("Waiting for Arma 3") && ann.sees("Not talking"));
     ann.click("Connect"); // not possible without a name
     assert!(ann.sees("Your name"));
     ann.type_into("Your name", "Ann");
@@ -361,7 +361,7 @@ fn every_setting() {
         ann.look();
         assert!(ann.sees(text), "{text}");
     }
-    ann.click("Done");
+    ann.click("Close settings");
     assert!(!ann.sees("Remove background noise"));
 }
 
@@ -374,7 +374,7 @@ fn in_the_game() {
     ann.state.lock().on_game_message("getPluginVersion:,");
     ann.state.lock().on_game_message("getVOIPServerName:");
     ann.look();
-    assert!(ann.sees("Arma connected") && ann.sees("ACRE2 2."));
+    assert!(ann.sees("Arma 3 connected") && ann.sees("ACRE2 2."));
     ann.state.lock().transmitting = true;
     for (start, text) in [
         ("startRadioSpeaking:R,", "Talking on the radio"),

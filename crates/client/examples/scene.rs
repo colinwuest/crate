@@ -153,7 +153,7 @@ fn main() -> eframe::Result {
 
     let size = match screen.as_str() {
         "setup" => [280.0, 300.0],
-        "settings" | "strict" => [420.0, 960.0], // all of them
+        "settings" | "strict" => [420.0, 1000.0], // all of them
         _ => [420.0, 620.0],
     };
     let mut show: Box<dyn FnMut(&mut egui::Ui)> = if screen == "setup" {

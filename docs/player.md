@@ -21,7 +21,7 @@
 5. Add `-skipAcrePluginCopy` to Arma's launch parameters. Otherwise the mod tries to copy
    its plugin into TeamSpeak at every start, and complains if TeamSpeak is not installed.
 6. Start Arma with ACRE2 as usual and join a **multiplayer** mission. The window then says
-   "Arma connected" and shows the version of ACRE2.
+   "Arma 3 connected" and shows the version of ACRE2.
 
 The push-to-talk key in CRATE is for direct speech. Radio keys stay where they are, in
 Arma's controls.
@@ -88,7 +88,7 @@ there as plain text.**
 
 ## If something does not work
 
-**It keeps saying "Waiting for Arma".**
+**It keeps saying "Waiting for Arma 3".**
 ACRE2 only contacts a voice program in multiplayer. In singleplayer and in the editor's
 normal preview there is no connection, and there are no radio clicks. To test alone, use
 *Play in Multiplayer* in the editor.
@@ -104,7 +104,7 @@ Either your mod differs from the game server's, which was always a problem, or y
 version of ACRE2 that CRATE does not [support](../README.md#supported-versions-of-acre2).
 
 **I hear people in the lobby but not in the mission.**
-They must be in the same channel, have their Arma connected (their name says "in game"),
+They must be in the same channel, have their Arma 3 connected (their name says "in game"),
 and be within earshot or on your radio channel.
 
 **"This server's identity is not the one remembered from before."**
