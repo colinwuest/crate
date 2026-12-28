@@ -99,8 +99,13 @@ pub struct Person {
 }
 
 /// Follows the first message in each direction, where versions from before
-/// [`Person`] ignore it. Whoever does not send it must not be sent what is newer.
-pub const EXTRAS: u8 = 1;
+/// [`Person`] ignore it. It says up to which level a side knows the messages below;
+/// zero, if it is missing. Nobody must be sent what is above their level.
+pub const EXTRAS: u8 = 2;
+/// Level of `Country`, `Quality` and `People`.
+pub const PEOPLE: u8 = 1;
+/// Level of `Bitrate`.
+pub const BITRATE: u8 = 2;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum ToServer {
@@ -116,7 +121,7 @@ pub enum ToServer {
     Status(Status),
     /// ACRE's own message to everyone else in the channel.
     Plugin(String),
-    // Only if the server knows EXTRAS:
+    // From level PEOPLE:
     Country(Option<Country>),
     Quality(Quality),
 }
@@ -124,15 +129,32 @@ pub enum ToServer {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum ToClient {
     Refused(String),
-    Welcome { id: u16, server: String, channels: Vec<Channel>, users: Vec<User> },
+    Welcome {
+        id: u16,
+        server: String,
+        channels: Vec<Channel>,
+        users: Vec<User>,
+    },
     Joined(User),
     Left(u16),
-    Moved { id: u16, channel: u16 },
-    Status { id: u16, status: Status },
-    Plugin { from: u16, text: String },
+    Moved {
+        id: u16,
+        channel: u16,
+    },
+    Status {
+        id: u16,
+        status: Status,
+    },
+    Plugin {
+        from: u16,
+        text: String,
+    },
     Notice(String),
-    // Only if the client knows EXTRAS:
+    // From level PEOPLE:
     People(Vec<Person>),
+    // From level BITRATE:
+    /// How many bits a second everyone is to spend on their voice.
+    Bitrate(u32),
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Bytes {
@@ -158,8 +180,8 @@ pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream) -> Res
     Ok(receive_greeting(stream).await?.map(|(message, _)| message))
 }
 
-/// Also tells whether the other side knows [`EXTRAS`].
-pub async fn receive_greeting<T: DeserializeOwned>(stream: &mut quinn::RecvStream) -> Result<Option<(T, bool)>> {
+/// Also tells the other side's level of [`EXTRAS`].
+pub async fn receive_greeting<T: DeserializeOwned>(stream: &mut quinn::RecvStream) -> Result<Option<(T, u8)>> {
     let mut head = [0u8; 4];
     match stream.read_exact(&mut head).await {
         Ok(()) => {}
@@ -173,7 +195,7 @@ pub async fn receive_greeting<T: DeserializeOwned>(stream: &mut quinn::RecvStrea
     let mut body = vec![0u8; len];
     stream.read_exact(&mut body).await?;
     let (message, rest) = postcard::take_from_bytes(&body).context("malformed message")?;
-    Ok(Some((message, rest.first().is_some_and(|v| *v >= EXTRAS))))
+    Ok(Some((message, rest.first().copied().unwrap_or(0))))
 }
 
 /// One 20 ms voice packet.

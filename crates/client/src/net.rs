@@ -210,9 +210,9 @@ async fn session(state: &Shared) -> Result<()> {
 
     let (mut send, mut incoming) = connection.open_bi().await?;
     send.write_all(&encode_greeting(&ToServer::Hello { version: VERSION, name, password })).await?;
-    let (welcome, newer) =
+    let (welcome, level) =
         match tokio::time::timeout(Duration::from_secs(10), receive_greeting::<ToClient>(&mut incoming)).await?? {
-            Some((w @ ToClient::Welcome { .. }, newer)) => (w, newer),
+            Some((w @ ToClient::Welcome { .. }, level)) => (w, level),
             Some((ToClient::Refused(reason), _)) if reason == FULL => bail!(reason),
             Some((ToClient::Refused(reason), _)) => bail!(Final(reason)),
             _ => bail!("unexpected greeting from {server}"),
@@ -229,7 +229,7 @@ async fn session(state: &Shared) -> Result<()> {
             }
         }
         s.problems.remove("connection");
-        s.on_online(welcome, newer, outbox, connection.clone());
+        s.on_online(welcome, level, outbox, connection.clone());
     }
 
     tokio::select! {

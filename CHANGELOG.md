@@ -1,5 +1,10 @@
 # Changes
 
+## 0.1.1
+
+- Clearer voices: Opus now runs in its full-band mode at 64 kbit/s. Servers can choose the
+  rate with `voice_kbps`.
+
 ## 0.1.0
 
 First public version.

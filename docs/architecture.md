@@ -42,11 +42,11 @@ The internal names begin with `acre-` because the program had a different name a
 3. **Levelling.** Speech is brought to -18 dB. It adapts only during speech and slowly, so
    a raised voice still sounds raised. This happens before sending, so that ACRE2's
    distances and radio effects work on voices of equal loudness.
-4. **Encoding.** Opus, 40 kbit/s, in packets of 20 ms. Each packet carries a rougher copy
-   of the one before it, in case that gets lost.
+4. **Encoding.** [Opus](https://opus-codec.org) in its full-band mode, 64 kbit/s unless the
+   server says otherwise, in packets of 20 ms.
 5. **Network.** Unreliable QUIC datagrams through the server.
-6. **Jitter buffer.** Collects 60 ms before playing, puts packets in order, and fills gaps
-   from the copy or by concealment.
+6. **Jitter buffer.** Collects 60 ms before playing, puts packets in order, and conceals
+   gaps.
 7. **Effects.** Radio distortion, static, loudspeaker sound or the scrambling of foreign
    languages, according to what the game says about that speaker.
 8. **Position.** Distance and direction are computed with X3DAudio, the Windows library

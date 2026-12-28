@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "acre-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "acre-core",
  "acre-proto",
@@ -43,14 +43,14 @@ dependencies = [
 
 [[package]]
 name = "acre-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading 0.9.1",
 ]
 
 [[package]]
 name = "acre-oracle"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "acre-core",
  "libloading 0.9.1",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "acre-proto"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "acre-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "acre-proto",
  "acre-update",
@@ -87,7 +87,7 @@ dependencies = [
 
 [[package]]
 name = "acre-update"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ring",

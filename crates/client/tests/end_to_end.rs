@@ -193,6 +193,7 @@ fn serve(runtime: &tokio::runtime::Runtime, listen: SocketAddr, identity: &Ident
     let config = acre_server::Config {
         listen,
         password: "sesame".into(),
+        voice_kbps: 48,
         channels: vec![channel("Lobby", ""), channel("ACRE", ""), channel("ACRE Test Range", "range")],
         ..Default::default()
     };
@@ -231,6 +232,8 @@ fn a_session() {
         wait_for("our pipes", || (!alice.state.lock().problems.contains_key("game")).then_some(()));
         std::thread::sleep(Duration::from_millis(200));
     }
+
+    wait_for("the server's bitrate", || (alice.state.lock().voice_bitrate == 48_000).then_some(()));
 
     // Outside the game it is an ordinary voice chat.
     bob.hold_talk_key(true);

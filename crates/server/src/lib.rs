@@ -27,6 +27,8 @@ pub struct Config {
     pub max_users: usize,
     /// Say so when there is a new version. Nothing is installed by itself.
     pub check_for_updates: bool,
+    /// Bandwidth of one voice, 24 to 160 kbit/s.
+    pub voice_kbps: u32,
     /// The first channel is where people arrive.
     pub channels: Vec<ChannelConfig>,
 }
@@ -47,6 +49,7 @@ impl Default for Config {
             password: String::new(),
             max_users: 128,
             check_for_updates: true,
+            voice_kbps: 64,
             channels: vec![channel("Lobby"), channel("ACRE")],
         }
     }
@@ -90,8 +93,8 @@ impl Identity {
 struct Peer {
     user: User,
     about: Person,
-    /// Its client knows EXTRAS.
-    newer: bool,
+    /// Its client's level of EXTRAS.
+    level: u8,
     control: mpsc::Sender<Bytes>,
     connection: Connection,
 }
@@ -110,9 +113,9 @@ impl Shared {
     }
 
     /// Only those whose client knows about it.
-    fn everyone_newer(peers: &BTreeMap<u16, Peer>, message: &ToClient) {
+    fn everyone_from(level: u8, peers: &BTreeMap<u16, Peer>, message: &ToClient) {
         let message = encode(message);
-        peers.values().filter(|p| p.newer).for_each(|p| Self::tell(p, &message));
+        peers.values().filter(|p| p.level >= level).for_each(|p| Self::tell(p, &message));
     }
 
     fn everyone(peers: &BTreeMap<u16, Peer>, message: &ToClient) {
@@ -232,7 +235,7 @@ async fn session(
     let connection = tokio::time::timeout(limit, incoming.accept()?).await??;
     let (mut send, mut receive_stream) = tokio::time::timeout(limit, connection.accept_bi()).await??;
     let hello = tokio::time::timeout(limit, receive_greeting::<ToServer>(&mut receive_stream)).await??;
-    let (hello, newer) = hello.unzip();
+    let (hello, level) = hello.unzip();
     let refusal = match &hello {
         Some(ToServer::Hello { version, .. }) if *version != VERSION => {
             Some(format!("This server speaks protocol {VERSION}, your client {version}. Please update."))
@@ -250,7 +253,7 @@ async fn session(
     let (control, mut outbox) = mpsc::channel::<Bytes>(1024);
     let admitted = match refusal {
         Some(r) => Err(r),
-        None => admit(&shared, &connection, control, tidy_name(&name), newer == Some(true)),
+        None => admit(&shared, &connection, control, tidy_name(&name), level.unwrap_or(0)),
     };
     let id = match admitted {
         Ok(id) => id,
@@ -310,7 +313,7 @@ fn admit(
     connection: &Connection,
     control: mpsc::Sender<Bytes>,
     name: String,
-    newer: bool,
+    level: u8,
 ) -> Result<u16, String> {
     let mut guard = shared.peers.lock();
     let (peers, last_id) = &mut *guard;
@@ -329,7 +332,7 @@ fn admit(
     let name = std::iter::once(name.clone()).chain((1..).map(|i| format!("{name} ({i})"))).find(|n| !taken(n)).unwrap();
     let user = User { id, name, channel: 0, status: Status::default() };
     let about = Person { id, country: None, quality: None };
-    let peer = Peer { user: user.clone(), about, newer, control, connection: connection.clone() };
+    let peer = Peer { user: user.clone(), about, level, control, connection: connection.clone() };
     Shared::everyone(peers, &ToClient::Joined(user.clone()));
     let channels = shared.config.channels.iter().enumerate();
     let welcome = ToClient::Welcome {
@@ -341,8 +344,11 @@ fn admit(
         users: peers.values().map(|p| p.user.clone()).chain([user]).collect(),
     };
     Shared::tell(&peer, &encode_greeting(&welcome));
-    if newer {
+    if level >= PEOPLE {
         Shared::tell(&peer, &encode(&ToClient::People(peers.values().map(|p| p.about).collect())));
+    }
+    if level >= BITRATE {
+        Shared::tell(&peer, &encode(&ToClient::Bitrate(shared.config.voice_kbps.clamp(24, 160) * 1000)));
     }
     peers.insert(id, peer);
     Ok(id)
@@ -376,12 +382,12 @@ fn handle(shared: &Shared, id: u16, message: ToServer) -> Result<()> {
         ToServer::Country(country) => {
             me.about.country = country.filter(Country::is_valid);
             let news = ToClient::People(vec![me.about]);
-            Shared::everyone_newer(peers, &news);
+            Shared::everyone_from(PEOPLE, peers, &news);
         }
         ToServer::Quality(quality) => {
             me.about.quality = Some(quality);
             let news = ToClient::People(vec![me.about]);
-            Shared::everyone_newer(peers, &news);
+            Shared::everyone_from(PEOPLE, peers, &news);
         }
         ToServer::Plugin(text) => {
             let channel = me.user.channel;

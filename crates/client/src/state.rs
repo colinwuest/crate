@@ -1,11 +1,12 @@
 //! What the client knows, and how its parts affect each other. The network, the
 //! game pipe, the audio callbacks and the window all go through one lock.
 
+use crate::codec;
 use crate::config::{Activation, Config};
 use crate::jitter::Stream;
 use crate::stats::{Report, Stats, Totals};
 use acre_core::{channel, Action, Engine, Whereabouts, FRAME};
-use acre_proto::{Channel, Country, Person, Quality, Status, ToClient, ToServer, User, Voice};
+use acre_proto::{Channel, Country, Person, Quality, Status, ToClient, ToServer, User, Voice, PEOPLE};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -93,6 +94,8 @@ pub struct State {
     /// The user's own push-to-talk key is held.
     pub talk_key_down: bool,
     pub transmitting: bool,
+    /// What the server wants a voice to take, in bits per second.
+    pub voice_bitrate: i32,
     /// Loudness of the microphone, 0 to 1, and how speech-like it is.
     pub input_level: f32,
     pub input_speech: f32,
@@ -137,6 +140,7 @@ impl State {
             sound_muted: false,
             talk_key_down: false,
             transmitting: false,
+            voice_bitrate: codec::BITRATE,
             input_level: 0.0,
             input_speech: 0.0,
             problems,
@@ -334,7 +338,7 @@ impl State {
     pub fn on_online(
         &mut self,
         welcome: ToClient,
-        newer: bool,
+        level: u8,
         outbox: UnboundedSender<ToServer>,
         connection: quinn::Connection,
     ) {
@@ -351,14 +355,15 @@ impl State {
             connection,
             stats: Stats::new(),
             people: HashMap::new(),
-            newer,
+            newer: level >= PEOPLE,
             told_country: None,
             told_quality: None,
             departed: (0, 0),
         };
         online.introduce(self.config.country.country());
         self.link = Link::Online(online);
-        if !newer {
+        self.voice_bitrate = codec::BITRATE;
+        if level < PEOPLE {
             self.notice(
                 "This server is an earlier version and does not pass on other people's flags and connection quality.",
             );
@@ -450,6 +455,7 @@ impl State {
             }
             ToClient::Plugin { from, text } => self.on_peer_message(from, text),
             ToClient::Notice(text) => self.notice(text),
+            ToClient::Bitrate(bits) => self.voice_bitrate = bits.min(i32::MAX as u32) as i32,
             ToClient::Welcome { .. } | ToClient::Refused(_) => {}
         }
         self.settle();

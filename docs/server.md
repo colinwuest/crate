@@ -30,6 +30,7 @@ listen = "0.0.0.0:9990"      # use "[::]:9990" for IPv6
 password = "choose one"
 max_users = 128
 check_for_updates = true     # only says so; see below
+voice_kbps = 64              # quality of voices, 24 to 160; see "Bandwidth"
 
 [[channels]]                 # people arrive in the first channel
 name = "Lobby"
@@ -64,8 +65,17 @@ Clients and servers of different versions work together, so there is no hurry.
 
 ## Bandwidth
 
-One voice is about 40 kbit/s, and it goes to everyone else in the channel. For 60 people
-with 5 talking at once, expect about 12 Mbit/s of upload.
+One voice takes about 85 kbit/s: 64 for the sound and the rest for packaging. It goes to
+everyone else in the channel, so the server's upload is what counts:
+
+| In the channel | Talking at once | Upload |
+| --- | --- | --- |
+| 30 | 3 | 7 Mbit/s |
+| 60 | 5 | 25 Mbit/s |
+| 120 | 8 | 81 Mbit/s |
+
+If that is too much, lower `voice_kbps`. At 32, a voice takes about 50 kbit/s in all and
+still sounds good. Above 96 there is little left to gain.
 
 ## Security and privacy
 

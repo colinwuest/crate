@@ -111,6 +111,8 @@ impl Microphone {
 
     fn send(&mut self, last: bool) {
         let pcm: &[i16; PACKET] = self.packet[..PACKET].try_into().unwrap();
+        let bitrate = self.state.lock().voice_bitrate;
+        self.encoder.set_bitrate(bitrate);
         let opus = self.encoder.encode(pcm).into();
         self.packet.clear();
         self.sequence = self.sequence.wrapping_add(1);

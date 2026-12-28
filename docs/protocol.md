@@ -33,6 +33,7 @@ most 256 KiB.
 | `Plugin` | With the sender's id, filled in by the server |
 | `Notice` | Text to show |
 | `People`\* | Country and quality of one or more users |
+| `Bitrate`\*\* | Bits per second to spend on a voice |
 
 `Plugin` messages must start with `ext_` and be about the sender's own id, or they are
 dropped.
@@ -55,7 +56,8 @@ Old and new versions have to keep working together:
 - New messages go at the **end** of the enums. Existing ones never change.
 - `Hello` and `Welcome` are followed by one extra byte, `EXTRAS`, which says what the
   sender understands beyond version 1. Versions from before it ignore it. Messages marked
-  \* are only sent to a side whose byte is at least 1. For further additions, raise it.
+  \* are only sent to a side whose byte is at least 1, \*\* at least 2. For further
+  additions, raise it.
 - `VERSION` changes only if working together is impossible. Then the two sides refuse each
   other.
 
