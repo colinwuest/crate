@@ -8,6 +8,9 @@
   server's door, flooding cuts off only the one who does it, and names cannot contain
   invisible characters. The client ignores voices of people it was not told about, limits
   what missions can store, and loads system libraries only from Windows' folder.
+- Made for 120 players: the server needs up to seven times less processor time, everybody
+  gets back in at once after a restart, and voices no longer get delayed or dropped for
+  people with a bad connection when many talk.
 
 ## 0.1.0
 

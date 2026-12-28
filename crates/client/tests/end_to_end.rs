@@ -6,6 +6,7 @@
 //! "acre_comm_pipe" in a copy of the DLL).
 #![cfg(windows)]
 
+use acre_client::codec::{Encoder, PACKET};
 use acre_client::config::Config;
 use acre_client::country::Shown;
 use acre_client::microphone::Microphone;
@@ -13,11 +14,12 @@ use acre_client::net::{Network, IDENTITY_CHANGED};
 use acre_client::pipe;
 use acre_client::state::{Shared, State};
 use acre_core::FRAME;
-use acre_proto::{Country, Grade};
+use acre_dummy::{endpoint_at, Dummy};
+use acre_proto::{Country, Grade, ToServer, Voice, EXTRAS};
 use acre_server::{ChannelConfig, Identity, Server};
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -601,4 +603,83 @@ fn everyone_is_equally_loud() {
     let spread = |x: &[f64; 3]| x.iter().cloned().fold(f64::MIN, f64::max) - x.iter().cloned().fold(f64::MAX, f64::min);
     assert!(spread(&plain) > 20.0);
     assert!(spread(&level) < 3.0);
+}
+
+/// Alice in a mission of 120, with 20 of them on the radio at the same time.
+#[test]
+fn a_full_server() {
+    const OTHERS: usize = 119;
+    const TALKERS: usize = 20;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = serve(&runtime, ([127, 0, 0, 1], 0).into(), &Identity::generate().unwrap()).unwrap();
+    let names = pipe::Names {
+        from_us: format!(r"\\.\pipe\acre_full_{}_from", std::process::id()),
+        to_us: format!(r"\\.\pipe\acre_full_{}_to", std::process::id()),
+    };
+    let alice = Player::new("Alice", server.address, &names);
+    let mut game = Game::stand_in(&names);
+    game.send("setSetting:disableTS3ChannelSwitch,0,");
+    wait_for("ACRE channel", || (alice.channel() == 1).then_some(()));
+
+    // The others arrive all at once, each from an address of their own.
+    let arrival = Instant::now();
+    let joining: Vec<_> = (0..OTHERS)
+        .map(|n| {
+            let address = server.address;
+            runtime.spawn(async move {
+                let from = endpoint_at(Ipv4Addr::new(127, 0, 2, n as u8 + 1)).unwrap();
+                let mut other = Dummy::join(&from, address, &format!("Player {n}"), "sesame", EXTRAS).await.unwrap();
+                other.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
+                other
+            })
+        })
+        .collect();
+    let mut others: Vec<Dummy> = joining.into_iter().map(|j| runtime.block_on(j).unwrap()).collect();
+    wait_for("everyone", || {
+        let state = alice.state.lock();
+        let users = &state.online().unwrap().users;
+        (users.values().filter(|u| u.channel == 1).count() == OTHERS + 1).then_some(())
+    });
+    assert!(arrival.elapsed() < Duration::from_secs(5), "{:?}", arrival.elapsed());
+
+    game.send("updateSelf:0,0,0,0,1,0,0,");
+    for other in &mut others[..TALKERS] {
+        let id = other.id;
+        let start = format!("ext_remoteStartSpeaking:{id},0,2:{id},1,ACRE_PRC343_ID_1,");
+        runtime.block_on(other.say(&ToServer::Plugin(start))).unwrap();
+        game.expect(&format!("remoteStartSpeaking:{id},0,2:{id},1,ACRE_PRC343_ID_1,"));
+        game.send(&format!("updateSpeakingData:r,{id},0,1,1,1,0,0,2,0,0,"));
+    }
+
+    let mut encoder = Encoder::new().unwrap();
+    let start = Instant::now();
+    let (mut times, mut loudness) = (Vec::new(), 0f64);
+    for n in 0..300u32 {
+        if n % 2 == 0 {
+            let hum: [i16; PACKET] =
+                std::array::from_fn(|i| (((n as usize / 2 * PACKET + i) as f32 * 0.04).sin() * 3000.0) as i16);
+            let voice = Voice { sequence: n as u16 / 2, last: false, opus: encoder.encode(&hum).into() }.to_server();
+            others[..TALKERS].iter().for_each(|o| o.connection.send_datagram(voice.clone()).unwrap());
+        }
+        let mut out = [0i16; FRAME * 2];
+        let began = Instant::now();
+        let mut state = alice.state.lock();
+        state.tick();
+        state.render(&mut out, 2);
+        drop(state);
+        times.push(began.elapsed());
+        if n > 150 {
+            loudness += out.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / out.len() as f64;
+        }
+        let next = start + Duration::from_millis(10) * (n + 1);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    let state = alice.state.lock();
+    let report = state.online().unwrap().report();
+    assert!((loudness / 149.0).sqrt() > 500.0, "{loudness}");
+    assert!(report.loss_in.unwrap() < 0.01, "{report:?}");
+    times.sort_unstable();
+    println!("10 ms of sound took {:?}, {:?} at 99 %", times[150], times[297]);
+    // Far from running late, on slow machines too.
+    assert!(times[150] < Duration::from_millis(4), "{:?}", times[150]);
 }

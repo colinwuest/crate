@@ -32,7 +32,7 @@ most 4 KiB to the server and 256 KiB to the client.
 | `Joined`, `Left`, `Moved`, `Status` | Changes to other users |
 | `Plugin` | With the sender's id, filled in by the server |
 | `Notice` | Text to show |
-| `People`\* | Country and quality of one or more users |
+| `People`\* | Country and quality of one or more users, collected for up to 250 ms |
 | `Bitrate`\*\* | Bits per second to spend on a voice |
 
 `Plugin` messages must start with `ext_` and be about the sender's own id, or they are

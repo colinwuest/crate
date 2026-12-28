@@ -91,10 +91,12 @@ dependencies = [
  "bytes",
  "parking_lot 0.13.0",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "ring",
  "rustls",
  "serde",
+ "socket2",
  "tokio",
  "toml",
 ]

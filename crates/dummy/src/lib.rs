@@ -6,7 +6,7 @@ use quinn::{Connection, Endpoint, RecvStream, SendStream};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{crypto::CryptoProvider, DigitallySignedStruct, SignatureScheme};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -51,6 +51,12 @@ impl ServerCertVerifier for Trusting {
 
 /// Where imitation clients connect from. Many can share one.
 pub fn endpoint() -> Result<Endpoint> {
+    endpoint_at(Ipv4Addr::UNSPECIFIED)
+}
+
+/// Any 127.x.x.x will do for a server on this computer, so that each client can have an
+/// address of its own.
+pub fn endpoint_at(address: Ipv4Addr) -> Result<Endpoint> {
     #[allow(deprecated)] // as in the client
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -63,7 +69,7 @@ pub fn endpoint() -> Result<Endpoint> {
     let mut transport = quinn::TransportConfig::default();
     transport.keep_alive_interval(Some(Duration::from_secs(2)));
     config.transport_config(Arc::new(transport));
-    let mut endpoint = Endpoint::client(([0, 0, 0, 0], 0).into())?;
+    let mut endpoint = Endpoint::client((address, 0).into())?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
 }

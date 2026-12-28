@@ -4,7 +4,9 @@ use acre_dummy::{endpoint, greeting, Dummy};
 use acre_proto::*;
 use acre_server::{ChannelConfig, Config, Identity, Server};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::net::UdpSocket;
 
 fn config() -> Config {
     let channel = |name: &str, password: &str| ChannelConfig { name: name.into(), password: password.into() };
@@ -100,6 +102,8 @@ async fn earlier_clients_get_only_what_they_know() {
         let mut early = Dummy::join(&endpoint().unwrap(), server, "Early", "sesame", level).await.unwrap();
         let mut late = join(server, "Late").await;
         late.say(&ToServer::Country(Country::new("NO"))).await.unwrap();
+        // These are collected for a moment.
+        tokio::time::sleep(Duration::from_millis(400)).await;
         late.say(&ToServer::Status(Status { sound_muted: true, ..Status::default() })).await.unwrap();
         let mut people = false;
         loop {
@@ -314,4 +318,82 @@ async fn the_end_is_announced() {
     let reason = tokio::time::timeout(Duration::from_secs(2), ann.connection.closed()).await.unwrap();
     assert!(format!("{reason:?}").contains("server stopped"), "{reason:?}");
     running.await.unwrap();
+}
+
+/// Passes packets on in both directions, some time later, and loses every 20th.
+async fn bad_line(server: SocketAddr) -> SocketAddr {
+    const DELAY: Duration = Duration::from_millis(40);
+    let near = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let far = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    far.connect(server).await.unwrap();
+    let address = near.local_addr().unwrap();
+    let (tell, client) = tokio::sync::watch::channel(address);
+    let mut tell = Some(tell);
+    for (from, to, inward) in [(near.clone(), far.clone(), true), (far, near, false)] {
+        let (queue, mut queued) = tokio::sync::mpsc::unbounded_channel();
+        let (client, tell) = (client.clone(), if inward { tell.take() } else { None });
+        tokio::spawn(async move {
+            let mut buffer = [0; 2048];
+            let mut n = 0u64;
+            loop {
+                n += 1;
+                let Ok((length, source)) = from.recv_from(&mut buffer).await else { continue };
+                if let Some(tell) = &tell {
+                    let _ = tell.send(source);
+                }
+                // Spread out, but the same every time.
+                if n.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32 & 0xffff_ffff > u32::MAX as u64 / 20 {
+                    let _ = queue.send((tokio::time::Instant::now() + DELAY, buffer[..length].to_vec()));
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some((due, packet)) = queued.recv().await {
+                tokio::time::sleep_until(due).await;
+                let client = *client.borrow();
+                let _ = if inward { to.send(&packet).await } else { to.send_to(&packet, client).await };
+            }
+        });
+    }
+    address
+}
+
+/// Many voices at once over a line that loses 5 % of everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_line_does_not_delay_voices() {
+    const TALKERS: usize = 20;
+    const PACKETS: usize = 300;
+    let server = start(config());
+    let bob = Dummy::join(&endpoint().unwrap(), bad_line(server).await, "Bob", "sesame", EXTRAS).await.unwrap();
+    let mut talkers = Vec::new();
+    for i in 0..TALKERS {
+        talkers.push(join(server, &format!("Talker {i}")).await);
+    }
+    let start = Instant::now();
+    let talk = async {
+        for n in 0..PACKETS as u32 {
+            tokio::time::sleep_until((start + Duration::from_millis(20) * n).into()).await;
+            for t in &talkers {
+                let mut opus = vec![0; 160];
+                opus[..4].copy_from_slice(&(start.elapsed().as_millis() as u32).to_le_bytes());
+                let voice = Voice { sequence: n as u16, last: false, opus: opus.into() };
+                t.connection.send_datagram(voice.to_server()).unwrap();
+            }
+        }
+    };
+    let hear = async {
+        let mut delays = Vec::new();
+        while let Ok(p) = tokio::time::timeout(Duration::from_millis(500), bob.connection.read_datagram()).await {
+            let said = u32::from_le_bytes(Voice::from_server(p.unwrap()).unwrap().1.opus[..4].try_into().unwrap());
+            delays.push(start.elapsed().as_millis() as u32 - said);
+        }
+        delays
+    };
+    let mut delays = tokio::join!(talk, hear).1;
+    delays.sort_unstable();
+    let arrived = delays.len() as f32 / (TALKERS * PACKETS) as f32;
+    let late = delays[delays.len() * 95 / 100];
+    println!("{:.1} % arrived, the slowest twentieth after {late} ms or more", arrived * 100.0);
+    assert!(arrived > 0.92, "{arrived}");
+    assert!(late < 100, "{late} ms");
 }

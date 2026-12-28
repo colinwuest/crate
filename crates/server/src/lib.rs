@@ -1,9 +1,11 @@
 //! The voice server: channels, presence, and relaying voice and ACRE messages.
 
+mod congestion;
+
 use acre_proto::*;
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
@@ -95,6 +97,8 @@ pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
 struct Peer {
     user: User,
     about: Person,
+    /// Not everyone has been told `about` yet.
+    news: bool,
     /// Its client's level of EXTRAS.
     level: u8,
     control: mpsc::Sender<Bytes>,
@@ -103,7 +107,8 @@ struct Peer {
 
 struct Shared {
     config: Config,
-    peers: Mutex<(BTreeMap<u16, Peer>, u16)>,
+    /// And the last id given out.
+    peers: RwLock<(BTreeMap<u16, Peer>, u16)>,
     doorman: Mutex<Doorman>,
 }
 
@@ -121,11 +126,28 @@ impl Shared {
         peers.values().filter(|p| p.level >= level).for_each(|p| Self::tell(p, &message));
     }
 
+    /// Country and quality of many people change all the time. One message for all of
+    /// them now and then takes far less than one for each.
+    async fn spread_news(&self) {
+        let mut ticks = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            ticks.tick().await;
+            let peers = &mut self.peers.write().0;
+            let news: Vec<_> =
+                peers.values_mut().filter_map(|p| std::mem::take(&mut p.news).then_some(p.about)).collect();
+            if !news.is_empty() {
+                Self::everyone_from(PEOPLE, peers, &ToClient::People(news));
+            }
+        }
+    }
+
     fn everyone(peers: &BTreeMap<u16, Peer>, message: &ToClient) {
         let message = encode(message);
         peers.values().for_each(|p| Self::tell(p, &message));
     }
 }
+
+const SOCKET_BUFFER: usize = 4 << 20;
 
 pub struct Server {
     endpoint: Endpoint,
@@ -161,13 +183,24 @@ impl Server {
             .send_window(1 << 20)
             .datagram_receive_buffer_size(Some(64 * 1024))
             // Late voice is useless voice: keep queues short.
-            .datagram_send_buffer_size(48 * 1024);
+            .datagram_send_buffer_size(48 * 1024)
+            .congestion_controller_factory(Arc::new(congestion::RoomForVoices::default()));
+        // Clients need not confirm every other packet at once.
+        let mut confirm = quinn::AckFrequencyConfig::default();
+        confirm.ack_eliciting_threshold(10u32.into());
+        transport.ack_frequency_config(Some(confirm));
         quic.transport_config(Arc::new(transport));
-        let endpoint =
-            Endpoint::server(quic, config.listen).with_context(|| format!("listening on {}", config.listen))?;
+        let socket =
+            std::net::UdpSocket::bind(config.listen).with_context(|| format!("listening on {}", config.listen))?;
+        // Room for a whole mission arriving or talking at once. Systems may allow less.
+        let options = socket2::SockRef::from(&socket);
+        let _ = options.set_recv_buffer_size(SOCKET_BUFFER);
+        let _ = options.set_send_buffer_size(SOCKET_BUFFER);
+        let runtime = Arc::new(quinn::TokioRuntime);
+        let endpoint = Endpoint::new(quinn::EndpointConfig::default(), Some(quic), socket, runtime)?;
         Ok(Self {
             endpoint,
-            shared: Arc::new(Shared { config, peers: Mutex::new((BTreeMap::new(), 0)), doorman: Default::default() }),
+            shared: Arc::new(Shared { config, peers: RwLock::new((BTreeMap::new(), 0)), doorman: Default::default() }),
         })
     }
 
@@ -179,6 +212,7 @@ impl Server {
     pub async fn serve(self, stop: impl Future<Output = ()>) {
         tokio::select! {
             _ = self.accept() => {}
+            _ = self.shared.spread_news() => {}
             _ = stop => {}
         }
         self.endpoint.close(0u32.into(), b"server stopped");
@@ -186,7 +220,7 @@ impl Server {
     }
 
     async fn accept(&self) {
-        let waiting = Arc::new(Semaphore::new(64));
+        let waiting = Arc::new(Semaphore::new(256));
         while let Some(incoming) = self.endpoint.accept().await {
             if !incoming.remote_address_validated() {
                 // Makes the caller prove it owns its address before we spend effort.
@@ -427,7 +461,7 @@ struct Seat<'a> {
 
 impl Drop for Seat<'_> {
     fn drop(&mut self) {
-        let mut peers = self.shared.peers.lock();
+        let mut peers = self.shared.peers.write();
         peers.0.remove(&self.id);
         Shared::everyone(&peers.0, &ToClient::Left(self.id));
     }
@@ -440,7 +474,7 @@ fn admit(
     name: String,
     level: u8,
 ) -> Result<u16, String> {
-    let mut guard = shared.peers.lock();
+    let mut guard = shared.peers.write();
     let (peers, last_id) = &mut *guard;
     if peers.len() >= shared.config.max_users.min(60_000) {
         return Err(FULL.into());
@@ -457,7 +491,7 @@ fn admit(
     let name = std::iter::once(name.clone()).chain((1..).map(|i| format!("{name} ({i})"))).find(|n| !taken(n)).unwrap();
     let user = User { id, name, channel: 0, status: Status::default() };
     let about = Person { id, country: None, quality: None };
-    let peer = Peer { user: user.clone(), about, level, control, connection: connection.clone() };
+    let peer = Peer { user: user.clone(), about, news: false, level, control, connection: connection.clone() };
     Shared::everyone(peers, &ToClient::Joined(user.clone()));
     let channels = shared.config.channels.iter().enumerate();
     let welcome = ToClient::Welcome {
@@ -480,7 +514,7 @@ fn admit(
 }
 
 fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Result<()> {
-    let mut guard = shared.peers.lock();
+    let mut guard = shared.peers.write();
     let peers = &mut guard.0;
     let Some(me) = peers.get_mut(&id) else { return Ok(()) };
     match message {
@@ -517,13 +551,11 @@ fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Resul
         }
         ToServer::Country(country) => {
             me.about.country = country.filter(Country::is_valid);
-            let news = ToClient::People(vec![me.about]);
-            Shared::everyone_from(PEOPLE, peers, &news);
+            me.news = true;
         }
         ToServer::Quality(quality) => {
             me.about.quality = Some(quality);
-            let news = ToClient::People(vec![me.about]);
-            Shared::everyone_from(PEOPLE, peers, &news);
+            me.news = true;
         }
         ToServer::Plugin(text) => {
             let channel = me.user.channel;
@@ -550,7 +582,8 @@ fn may_say(id: u16, text: &str) -> bool {
 
 fn relay_voice(shared: &Shared, id: u16, packet: &[u8]) {
     let Some(packet) = Voice::relay(id, packet) else { return };
-    let guard = shared.peers.lock();
+    // Several voices can go out at the same time.
+    let guard = shared.peers.read();
     let Some(channel) = guard.0.get(&id).map(|p| p.user.channel) else { return };
     for p in guard.0.values().filter(|p| p.user.id != id && p.user.channel == channel && !p.user.status.sound_muted) {
         let _ = p.connection.send_datagram(packet.clone());

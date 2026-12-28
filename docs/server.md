@@ -77,6 +77,11 @@ everyone else in the channel, so the server's upload is what counts:
 If that is too much, lower `voice_kbps`. At 32, a voice takes about 50 kbit/s in all and
 still sounds good. Above 96 there is little left to gain.
 
+The processor hardly matters. With 120 players on a desktop computer from the last few
+years, the server took 5 % of one core while nobody talked, 40 % with 5 talking and all of
+one with 20 talking, and used 22 MB of memory. It spreads over several cores. To measure
+yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
+
 ## Security and privacy
 
 - Traffic between each player and the server is encrypted with TLS 1.3 (QUIC). It is
