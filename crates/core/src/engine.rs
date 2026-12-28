@@ -1000,6 +1000,7 @@ mod tests {
         assert_eq!(e.settings, expected);
     }
 
+    #[cfg(windows)] // for its positional audio library
     #[test]
     fn distance_counts_in_every_curve_model() {
         for model in 0..=3 {
@@ -1018,6 +1019,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)] // for its positional audio library
     #[test]
     fn sounds_on_all_kinds_of_speakers() {
         for outputs in [1, 2, 3, 4, 6, 8] {
@@ -1080,6 +1082,7 @@ mod tests {
         assert!(!e.is_muted(9));
     }
 
+    #[cfg(windows)] // for its positional audio library
     #[test]
     fn a_louder_voice_is_told_to_others() {
         let mut e = engine();

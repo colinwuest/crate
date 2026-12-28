@@ -7,6 +7,7 @@ figure, nor tools for development.
 """
 
 import collections
+import os
 import pathlib
 import re
 import sys
@@ -47,5 +48,8 @@ for path, lines in sorted(hits.items()):
 
 share = 100 * covered / everything
 print(f"{'All':32}{covered:6} of{everything:5}{share:7.1f} %")
+if "GITHUB_ACTIONS" in os.environ:
+    # To be seen without opening the log.
+    print(f"::notice title=Tested::{share:.1f} % of the lines, at least {minimum:g} % needed")
 if share < minimum:
     sys.exit(f"Less than {minimum:g} % of the lines are tested.")

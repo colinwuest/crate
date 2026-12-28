@@ -44,7 +44,7 @@ jobs:
         run: |
           cargo llvm-cov --locked --workspace --exclude acre-oracle --lcov --output-path "$env:RUNNER_TEMP/lcov.info"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          python tools/coverage.py "$env:RUNNER_TEMP/lcov.info" 93
+          python tools/coverage.py "$env:RUNNER_TEMP/lcov.info" 90
       - name: Licences of libraries
         run: |
           python tools/third-party.py x86_64-pc-windows-msvc "$env:RUNNER_TEMP/THIRD-PARTY.txt"

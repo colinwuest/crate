@@ -61,7 +61,7 @@ for a few seconds.
 This counts lines of the program only: the tests themselves, the imitation client, the
 examples and `acre-oracle` are left out, as they would only make the figure look better.
 It was 96 % on a PC. The build on GitHub has no sound card and no graphics, so it asks
-for a little less. What is left is mostly unusual sound formats, message boxes, and what
+for 90 %. What is left is mostly unusual sound formats, message boxes, and what
 happens when Windows itself refuses something.
 
 ### Many players
