@@ -134,8 +134,6 @@ struct Peer {
     about: Person,
     /// Not everyone has been told `about` yet.
     news: bool,
-    /// Its client's level of EXTRAS.
-    level: u8,
     control: mpsc::Sender<Bytes>,
     connection: Connection,
 }
@@ -155,12 +153,6 @@ impl Shared {
         }
     }
 
-    /// Only those whose client knows about it.
-    fn everyone_from(level: u8, peers: &BTreeMap<u16, Peer>, message: &ToClient) {
-        let message = encode(message);
-        peers.values().filter(|p| p.level >= level).for_each(|p| Self::tell(p, &message));
-    }
-
     /// Country and quality of many people change all the time. One message for all of
     /// them now and then takes far less than one for each.
     async fn spread_news(&self) {
@@ -171,7 +163,7 @@ impl Shared {
             let news: Vec<_> =
                 peers.values_mut().filter_map(|p| std::mem::take(&mut p.news).then_some(p.about)).collect();
             if !news.is_empty() {
-                Self::everyone_from(PEOPLE, peers, &ToClient::People(news));
+                Self::everyone(peers, &ToClient::People(news));
             }
         }
     }
@@ -439,16 +431,18 @@ async fn session(
     let greeting = async {
         let connection = incoming.accept()?.await?;
         let (send, mut incoming) = connection.accept_bi().await?;
-        let hello = receive_greeting::<ToServer>(&mut incoming, MAX_REQUEST).await?;
+        let hello = receive_hello(&mut incoming).await?;
         anyhow::Ok((connection, send, incoming, hello))
     };
     let greeting = tokio::time::timeout(Duration::from_secs(10), greeting).await.context("no greeting")??;
     let (connection, mut send, mut receive_stream, hello) = greeting;
-    let (hello, level) = hello.unzip();
     let locked_out = shared.doorman.lock().visitor(address.ip()).logins.is_empty();
     let refusal = match &hello {
-        Some(ToServer::Hello { version, .. }) if *version != VERSION => {
-            Some(format!("This server speaks protocol {VERSION}, your client {version}. Please update."))
+        Some(ToServer::Hello { version, .. }) if *version < VERSION => {
+            Some("Your CRATE is too old for this server. Please update it.".to_owned())
+        }
+        Some(ToServer::Hello { version, .. }) if *version > VERSION => {
+            Some("This server is too old for your CRATE. Whoever runs it has to update it.".to_owned())
         }
         Some(ToServer::Hello { .. }) if locked_out => {
             Some("Too many wrong passwords from your address. Wait a minute.".to_owned())
@@ -467,7 +461,7 @@ async fn session(
     let (control, outbox) = mpsc::channel::<Bytes>(1024);
     let admitted = match refusal {
         Some(r) => Err(r),
-        None => admit(&shared, &connection, control, tidy_name(&name), level.unwrap_or(0)),
+        None => admit(&shared, &connection, control, tidy_name(&name)),
     };
     let id = match admitted {
         Ok(id) => id,
@@ -497,7 +491,7 @@ async fn session(
     let voice = async {
         // 50 packets a second is normal speech.
         let mut packets = Allowance::new(75.0, 100.0);
-        // Half as much again as voices should take, or did before they could be told.
+        // Half as much again as voices should take.
         let bytes = shared.config.voice_kbps.clamp(64, 160) as f64 * 1000.0 / 8.0 * 1.5;
         let mut bytes = Allowance::new(bytes, bytes);
         let end = loop {
@@ -549,13 +543,7 @@ fn next_id(last: u16, taken: impl Fn(u16) -> bool) -> u16 {
     }
 }
 
-fn admit(
-    shared: &Shared,
-    connection: &Connection,
-    control: mpsc::Sender<Bytes>,
-    name: String,
-    level: u8,
-) -> Result<u16, String> {
+fn admit(shared: &Shared, connection: &Connection, control: mpsc::Sender<Bytes>, name: String) -> Result<u16, String> {
     let mut guard = shared.peers.write();
     let (peers, last_id) = &mut *guard;
     if peers.len() >= shared.config.max_users.min(60_000) {
@@ -567,29 +555,23 @@ fn admit(
     let name = std::iter::once(name.clone()).chain((1..).map(|i| format!("{name} ({i})"))).find(|n| !taken(n)).unwrap();
     let user = User { id, name, channel: 0, status: Status::default() };
     let about = Person { id, country: None, quality: None };
-    let peer = Peer { user: user.clone(), about, news: false, level, control, connection: connection.clone() };
+    let peer = Peer { user: user.clone(), about, news: false, control, connection: connection.clone() };
     Shared::everyone(peers, &ToClient::Joined(user.clone()));
     let channels = shared.config.channels.iter().enumerate();
     let welcome = ToClient::Welcome {
         id,
         server: shared.config.name.clone(),
+        rules: Rules {
+            voice_bits: shared.config.voice_kbps.clamp(24, 160) * 1000,
+            voice_activation: shared.config.voice_activation,
+        },
         channels: channels
             .map(|(i, c)| Channel { id: i as u16, name: c.name.clone(), locked: !c.password.is_empty() })
             .collect(),
         users: peers.values().map(|p| p.user.clone()).chain([user]).collect(),
+        people: peers.values().map(|p| p.about).collect(),
     };
-    Shared::tell(&peer, &encode_greeting(&welcome));
-    if level >= PEOPLE {
-        Shared::tell(&peer, &encode(&ToClient::People(peers.values().map(|p| p.about).collect())));
-    }
-    if level >= RULES {
-        Shared::tell(&peer, &encode(&ToClient::Bitrate(shared.config.voice_kbps.clamp(24, 160) * 1000)));
-        Shared::tell(&peer, &encode(&ToClient::VoiceActivation(shared.config.voice_activation)));
-    } else if !shared.config.voice_activation {
-        let please =
-            "Only push to talk is allowed on this server. Please update CRATE, and do not use voice activation.";
-        Shared::tell(&peer, &encode(&ToClient::Notice(please.into())));
-    }
+    Shared::tell(&peer, &encode(&welcome));
     peers.insert(id, peer);
     Ok(id)
 }

@@ -37,8 +37,10 @@ fn welcome(users: Vec<User>) -> ToClient {
     ToClient::Welcome {
         id: 1,
         server: "Strange".into(),
+        rules: Rules { voice_bits: 64_000, voice_activation: true },
         channels: vec![channel(0, "ACRE"), channel(1, "Lobby")],
         users,
+        people: vec![],
     }
 }
 
@@ -68,7 +70,7 @@ fn every_way_not_to_get_in_is_explained() {
 fn news_that_make_no_sense_do_no_harm() {
     let runtime = Runtime::new().unwrap();
     let _guard = runtime.enter();
-    // An earlier version, which does not even list us; and mentions people nobody knows.
+    // It does not even list us, and mentions people nobody knows.
     let messages = [
         welcome(vec![user(5, 0), user(6, 0), user(7, 1)]),
         welcome(vec![]),
@@ -96,7 +98,6 @@ fn news_that_make_no_sense_do_no_harm() {
     until("the last message", 8, || state.lock().warning.as_ref().is_some_and(|w| w.0 == "the end"));
     {
         let s = state.lock();
-        assert!(s.notices.iter().any(|n| n.contains("earlier version")), "{:?}", s.notices);
         let mut known: Vec<u16> = s.online().unwrap().users.keys().copied().collect();
         known.sort();
         assert_eq!(known, [5, 6, 7, 8]);

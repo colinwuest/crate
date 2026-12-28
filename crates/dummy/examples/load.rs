@@ -42,7 +42,7 @@ async fn main() -> Result<()> {
             tokio::spawn(async move {
                 let from = endpoint_at(Ipv4Addr::new(127, 0, 1, n as u8 + 1))?;
                 let player = loop {
-                    match Dummy::join(&from, server, &format!("Player {n}"), &password, EXTRAS).await {
+                    match Dummy::join(&from, server, &format!("Player {n}"), &password).await {
                         Ok(player) => break player,
                         // As the client does.
                         Err(_) => tally.refused.fetch_add(1, Relaxed),

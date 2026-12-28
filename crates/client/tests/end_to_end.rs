@@ -15,7 +15,7 @@ use acre_client::pipe;
 use acre_client::state::{Shared, State};
 use acre_core::FRAME;
 use acre_dummy::{endpoint_at, Dummy};
-use acre_proto::{Country, Grade, ToServer, Voice, EXTRAS};
+use acre_proto::{Country, Grade, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::io::{Read, Write};
@@ -666,7 +666,7 @@ fn a_full_server() {
             let address = server.address;
             runtime.spawn(async move {
                 let from = endpoint_at(Ipv4Addr::new(127, 0, 2, n as u8 + 1)).unwrap();
-                let mut other = Dummy::join(&from, address, &format!("Player {n}"), "sesame", EXTRAS).await.unwrap();
+                let mut other = Dummy::join(&from, address, &format!("Player {n}"), "sesame").await.unwrap();
                 other.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
                 other
             })

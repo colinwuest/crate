@@ -16,7 +16,7 @@ use acre_client::state::{Link, State};
 use acre_client::update::{Progress, Status as Update};
 use acre_client::{setup, window::App};
 use acre_dummy::{endpoint, Dummy};
-use acre_proto::{Country, Quality, Status, ToServer, Voice, EXTRAS};
+use acre_proto::{Country, Quality, Status, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
 use eframe::egui;
 use std::time::{Duration, Instant};
@@ -101,7 +101,7 @@ fn main() -> eframe::Result {
     if matches!(screen.as_str(), "main" | "settings" | "strict" | "trouble") {
         for (name, country, loss, in_game, talking) in PEOPLE {
             runtime.spawn(async move {
-                let mut dummy = Dummy::join(&endpoint().unwrap(), address, name, "", EXTRAS).await.unwrap();
+                let mut dummy = Dummy::join(&endpoint().unwrap(), address, name, "").await.unwrap();
                 if !country.is_empty() {
                     dummy.say(&ToServer::Country(Country::new(country))).await.unwrap();
                 }

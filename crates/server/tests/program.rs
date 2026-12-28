@@ -42,7 +42,7 @@ async fn starts_serves_and_says_goodbye() {
     assert!(lines.next().unwrap().starts_with("Warning: no password"));
     assert!(lines.next().unwrap().starts_with("CRATE server "));
     let address = lines.next().unwrap().strip_prefix("Listening on UDP ").unwrap().parse().unwrap();
-    let ann = Dummy::join(&endpoint().unwrap(), address, "Ann", "", 0).await.unwrap();
+    let ann = Dummy::join(&endpoint().unwrap(), address, "Ann", "").await.unwrap();
     stop(&child);
     let reason = tokio::time::timeout(Duration::from_secs(5), ann.connection.closed()).await.unwrap();
     assert!(format!("{reason:?}").contains("server stopped"), "{reason:?}");
@@ -147,7 +147,7 @@ async fn updates_itself_once_the_mission_is_over() {
 
     hear(&format!("CRATE server {}", acre_update::CURRENT)).await;
     hear("Listening").await;
-    let mut ann = Dummy::join(&endpoint, address, "Ann", "x", 0).await.unwrap();
+    let mut ann = Dummy::join(&endpoint, address, "Ann", "x").await.unwrap();
     ann.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
     hear("CRATE 999.0.0 is ready").await;
     // Much longer than it has to be quiet here.
@@ -166,7 +166,7 @@ async fn updates_itself_once_the_mission_is_over() {
         hear(&format!("CRATE server {version}")).await;
         hear("Listening").await;
     }
-    let ann = Dummy::join(&endpoint, address, "Ann", "x", 0).await.unwrap();
+    let ann = Dummy::join(&endpoint, address, "Ann", "x").await.unwrap();
     assert_eq!(std::fs::read(&place.program).unwrap(), build_of("999.0.1"));
 
     // Still the process that was started, and it can be stopped as before.

@@ -51,9 +51,8 @@ async fn main() -> Result<()> {
     let endpoint = endpoint()?;
     let mut crowd = Vec::new();
     for p in &PLAYERS {
-        let level = if p.country.is_empty() { 0 } else { EXTRAS };
-        let mut dummy = Dummy::join(&endpoint, address, p.name, &password, level).await?;
-        if level > 0 {
+        let mut dummy = Dummy::join(&endpoint, address, p.name, &password).await?;
+        if !p.country.is_empty() {
             dummy.say(&ToServer::Country(Country::new(p.country))).await?;
             let quality = Quality { ping_ms: 35, loss_out: p.loss_out, loss_in: p.loss_in };
             dummy.say(&ToServer::Quality(quality)).await?;

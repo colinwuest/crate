@@ -211,16 +211,14 @@ async fn session(state: &Shared) -> Result<()> {
     };
 
     let (mut send, mut incoming) = connection.open_bi().await?;
-    send.write_all(&encode_greeting(&ToServer::Hello { version: VERSION, name, password })).await?;
-    let (welcome, level) =
-        match tokio::time::timeout(Duration::from_secs(10), receive_greeting::<ToClient>(&mut incoming, MAX_MESSAGE))
-            .await??
-        {
-            Some((w @ ToClient::Welcome { .. }, level)) => (w, level),
-            Some((ToClient::Refused(reason), _)) if reason == FULL => bail!(reason),
-            Some((ToClient::Refused(reason), _)) => bail!(Final(reason)),
-            _ => bail!("unexpected greeting from {server}"),
-        };
+    send.write_all(&encode(&ToServer::Hello { version: VERSION, name, password })).await?;
+    let answer = tokio::time::timeout(Duration::from_secs(10), receive::<ToClient>(&mut incoming, MAX_MESSAGE));
+    let welcome = match answer.await?? {
+        Some(w @ ToClient::Welcome { .. }) => w,
+        Some(ToClient::Refused(reason)) if reason == FULL => bail!(reason),
+        Some(ToClient::Refused(reason)) => bail!(Final(reason)),
+        _ => bail!("unexpected greeting from {server}"),
+    };
 
     let (outbox, queue) = tokio::sync::mpsc::unbounded_channel::<ToServer>();
     {
@@ -232,7 +230,7 @@ async fn session(state: &Shared) -> Result<()> {
             s.save_config();
         }
         s.problems.remove("connection");
-        s.on_online(welcome, level, outbox, connection.clone());
+        s.on_online(welcome, outbox, connection.clone());
     }
 
     tokio::select! {

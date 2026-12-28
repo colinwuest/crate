@@ -81,23 +81,22 @@ pub struct Dummy {
     pub id: u16,
     pub channels: Vec<Channel>,
     pub users: Vec<User>,
-    /// What the server said about itself beyond version 1.
-    pub level: u8,
+    pub rules: Rules,
+    pub people: Vec<Person>,
     pub connection: Connection,
     pub send: SendStream,
     pub incoming: RecvStream,
 }
 
 impl Dummy {
-    /// With `level` 0 it passes for a client from before there were levels.
-    pub async fn join(from: &Endpoint, server: SocketAddr, name: &str, password: &str, level: u8) -> Result<Self> {
+    pub async fn join(from: &Endpoint, server: SocketAddr, name: &str, password: &str) -> Result<Self> {
         let connection = from.connect(server, TLS_NAME)?.await?;
         let (mut send, mut incoming) = connection.open_bi().await?;
-        send.write_all(&greeting(name, password, level)).await?;
-        let (answer, theirs) = receive_greeting(&mut incoming, MAX_MESSAGE).await?.context("no answer")?;
+        send.write_all(&greeting(name, password)).await?;
+        let answer = receive(&mut incoming, MAX_MESSAGE).await?.context("no answer")?;
         match answer {
-            ToClient::Welcome { id, channels, users, .. } => {
-                Ok(Self { id, channels, users, level: theirs, connection, send, incoming })
+            ToClient::Welcome { id, rules, channels, users, people, .. } => {
+                Ok(Self { id, rules, channels, users, people, connection, send, incoming })
             }
             ToClient::Refused(reason) => bail!("refused: {reason}"),
             other => bail!("unexpected: {other:?}"),
@@ -151,7 +150,7 @@ pub fn imposter(answer: Option<Vec<u8>>, datagrams: Vec<bytes::Bytes>, lasting: 
             };
             let Ok(connection) = incoming.await else { continue };
             let Ok((mut send, mut receive)) = connection.accept_bi().await else { continue };
-            let _ = receive_greeting::<ToServer>(&mut receive, MAX_REQUEST).await;
+            let _ = receive_hello(&mut receive).await;
             let _ = send.write_all(answer).await;
             datagrams.iter().for_each(|d| drop(connection.send_datagram(d.clone())));
             tokio::time::sleep(lasting).await;
@@ -162,15 +161,8 @@ pub fn imposter(answer: Option<Vec<u8>>, datagrams: Vec<bytes::Bytes>, lasting: 
     Ok(address)
 }
 
-pub fn greeting(name: &str, password: &str, level: u8) -> Vec<u8> {
-    let hello = ToServer::Hello { version: VERSION, name: name.into(), password: password.into() };
-    let mut bytes = encode(&hello).to_vec();
-    if level > 0 {
-        bytes.push(level);
-        let length = (bytes.len() - 4) as u32;
-        bytes[..4].copy_from_slice(&length.to_le_bytes());
-    }
-    bytes
+pub fn greeting(name: &str, password: &str) -> Vec<u8> {
+    encode(&ToServer::Hello { version: VERSION, name: name.into(), password: password.into() }).to_vec()
 }
 
 /// A stand-in for GitHub on this computer: serves files by path, and returns its address.

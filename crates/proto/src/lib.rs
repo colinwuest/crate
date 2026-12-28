@@ -7,9 +7,11 @@ use anyhow::{bail, Context, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-pub const VERSION: u16 = 1;
+/// Both sides need the same one.
+pub const VERSION: u16 = 2;
 /// This and the next are never shown; the program's former name stays in them so that
-/// earlier clients and servers, and existing server identities, keep working.
+/// existing server identities keep working, and that versions too far apart can still
+/// tell each other.
 pub const ALPN: &[u8] = b"acre-voice";
 /// Name in the self-signed certificate; clients pin the certificate instead.
 pub const TLS_NAME: &str = "acre-voice";
@@ -93,7 +95,7 @@ impl Quality {
     }
 }
 
-/// What newer clients know about somebody beyond [`User`].
+/// What changes about somebody all the time.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Person {
     pub id: u16,
@@ -101,17 +103,18 @@ pub struct Person {
     pub quality: Option<Quality>,
 }
 
-/// Follows the first message in each direction, where versions from before
-/// [`Person`] ignore it. It says up to which level a side knows the messages below;
-/// zero, if it is missing. Nobody must be sent what is above their level.
-pub const EXTRAS: u8 = 2;
-/// Level of `Country`, `Quality` and `People`.
-pub const PEOPLE: u8 = 1;
-/// Level of what the server decides for everyone: `Bitrate` and `VoiceActivation`.
-pub const RULES: u8 = 2;
+/// What the server decides for everyone.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Rules {
+    /// How many bits a second everyone is to spend on their voice.
+    pub voice_bits: u32,
+    /// Whether that is allowed, or everyone has to push to talk.
+    pub voice_activation: bool,
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum ToServer {
+    /// Has to stay the first, and to begin with the version.
     Hello {
         version: u16,
         name: String,
@@ -124,19 +127,21 @@ pub enum ToServer {
     Status(Status),
     /// ACRE's own message to everyone else in the channel.
     Plugin(String),
-    // From level PEOPLE:
     Country(Option<Country>),
     Quality(Quality),
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum ToClient {
+    /// Has to stay the first, so that every version understands it.
     Refused(String),
     Welcome {
         id: u16,
         server: String,
+        rules: Rules,
         channels: Vec<Channel>,
         users: Vec<User>,
+        people: Vec<Person>,
     },
     Joined(User),
     Left(u16),
@@ -153,27 +158,11 @@ pub enum ToClient {
         text: String,
     },
     Notice(String),
-    // From level PEOPLE:
     People(Vec<Person>),
-    // From level RULES:
-    /// How many bits a second everyone is to spend on their voice.
-    Bitrate(u32),
-    /// Whether that is allowed, or everyone has to push to talk.
-    VoiceActivation(bool),
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Bytes {
-    frame(postcard::to_stdvec(message).expect("messages always serialise"))
-}
-
-/// For the first message: adds that we know [`EXTRAS`].
-pub fn encode_greeting<T: Serialize>(message: &T) -> Bytes {
-    let mut body = postcard::to_stdvec(message).expect("messages always serialise");
-    body.push(EXTRAS);
-    frame(body)
-}
-
-fn frame(body: Vec<u8>) -> Bytes {
+    let body = postcard::to_stdvec(message).expect("messages always serialise");
     let mut out = BytesMut::with_capacity(body.len() + 4);
     out.put_u32_le(body.len() as u32);
     out.put_slice(&body);
@@ -182,14 +171,28 @@ fn frame(body: Vec<u8>) -> Bytes {
 
 /// Reads one message; `Ok(None)` when the peer closed the stream cleanly.
 pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream, limit: usize) -> Result<Option<T>> {
-    Ok(receive_greeting(stream, limit).await?.map(|(message, _)| message))
+    receive_bytes(stream, limit).await?.map(|b| decode(&b)).transpose()
 }
 
-/// Also tells the other side's level of [`EXTRAS`].
-pub async fn receive_greeting<T: DeserializeOwned>(
-    stream: &mut quinn::RecvStream,
-    limit: usize,
-) -> Result<Option<(T, u8)>> {
+/// Reads a client's first message. From another version, only that is certain.
+pub async fn receive_hello(stream: &mut quinn::RecvStream) -> Result<Option<ToServer>> {
+    receive_bytes(stream, MAX_REQUEST).await?.map(|b| decode_hello(&b)).transpose()
+}
+
+fn decode_hello(body: &[u8]) -> Result<ToServer> {
+    match postcard::take_from_bytes::<(u8, u16)>(body) {
+        Ok(((0, version), _)) if version != VERSION => {
+            Ok(ToServer::Hello { version, name: String::new(), password: String::new() })
+        }
+        _ => decode(body),
+    }
+}
+
+fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T> {
+    postcard::from_bytes(body).context("malformed message")
+}
+
+async fn receive_bytes(stream: &mut quinn::RecvStream, limit: usize) -> Result<Option<Vec<u8>>> {
     let mut head = [0u8; 4];
     match stream.read_exact(&mut head).await {
         Ok(()) => {}
@@ -202,8 +205,7 @@ pub async fn receive_greeting<T: DeserializeOwned>(
     }
     let mut body = vec![0u8; len];
     stream.read_exact(&mut body).await?;
-    let (message, rest) = postcard::take_from_bytes(&body).context("malformed message")?;
-    Ok(Some((message, rest.first().copied().unwrap_or(0))))
+    Ok(Some(body))
 }
 
 /// One 20 ms voice packet.
@@ -266,9 +268,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn earlier_versions_can_read_greetings() {
-        let hello = ToServer::Hello { version: VERSION, name: "a".into(), password: "b".into() };
-        assert_eq!(postcard::from_bytes::<ToServer>(&encode_greeting(&hello)[4..]).unwrap(), hello);
+    fn versions_recognise_each_other() {
+        // As sent by CRATE 0.1.3.
+        let early = b"\x00\x01\x03Ann\x06sesame\x02";
+        assert!(matches!(decode_hello(early).unwrap(), ToServer::Hello { version: 1, .. }));
+        let hello = ToServer::Hello { version: VERSION, name: "Ann".into(), password: "sesame".into() };
+        assert_eq!(decode_hello(&encode(&hello)[4..]).unwrap(), hello);
+        let refusal = encode(&ToClient::Refused("no".into()));
+        assert_eq!(refusal[4..], *b"\x00\x02no", "every version has to understand this one");
+        assert!(decode_hello(&[]).is_err());
     }
 
     #[test]

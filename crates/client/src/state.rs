@@ -6,7 +6,7 @@ use crate::config::{Activation, Config};
 use crate::jitter::Stream;
 use crate::stats::{Report, Stats, Totals};
 use acre_core::{channel, Action, Engine, Whereabouts, FRAME};
-use acre_proto::{Channel, Country, Person, Quality, Status, ToClient, ToServer, User, Voice, PEOPLE};
+use acre_proto::{Channel, Country, Person, Quality, Status, ToClient, ToServer, User, Voice};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -26,8 +26,6 @@ pub struct Online {
     stats: Stats,
     /// Country and connection of everyone, as far as told.
     people: HashMap<u16, Person>,
-    /// The server passes such things on.
-    newer: bool,
     told_country: Option<Country>,
     told_quality: Option<(Quality, Instant)>,
     /// Voice from people who have since left, so that totals never shrink.
@@ -47,9 +45,6 @@ impl Online {
     fn introduce(&mut self, country: Option<Country>) {
         let quality = self.stats.quality();
         self.people.insert(self.id, Person { id: self.id, country, quality: Some(quality) });
-        if !self.newer {
-            return;
-        }
         if self.told_country != country {
             self.told_country = country;
             let _ = self.outbox.send(ToServer::Country(country));
@@ -356,14 +351,8 @@ impl State {
 
     // ---- voice server --------------------------------------------------------
 
-    pub fn on_online(
-        &mut self,
-        welcome: ToClient,
-        level: u8,
-        outbox: UnboundedSender<ToServer>,
-        connection: quinn::Connection,
-    ) {
-        let ToClient::Welcome { id, server, channels, users } = welcome else { return };
+    pub fn on_online(&mut self, welcome: ToClient, outbox: UnboundedSender<ToServer>, connection: quinn::Connection) {
+        let ToClient::Welcome { id, server, rules, channels, users, people } = welcome else { return };
         self.notice(format!("Connected to {server}."));
         let back = self.last_channel.take();
         let users = users.into_iter().map(|u| (u.id, u)).collect();
@@ -375,21 +364,15 @@ impl State {
             outbox,
             connection,
             stats: Stats::default(),
-            people: HashMap::new(),
-            newer: level >= PEOPLE,
+            people: people.into_iter().map(|p| (p.id, p)).collect(),
             told_country: None,
             told_quality: None,
             departed: (0, 0),
         };
         online.introduce(self.config.country.country());
         self.link = Link::Online(online);
-        self.voice_bitrate = codec::BITRATE;
-        self.voice_activation = true;
-        if level < PEOPLE {
-            self.notice(
-                "This server is an earlier version and does not pass on other people's flags and connection quality.",
-            );
-        }
+        self.voice_bitrate = rules.voice_bits.min(i32::MAX as u32) as i32;
+        self.voice_activation = rules.voice_activation;
         self.retry_at = None;
         self.engine.on_voice_connected(id);
         self.settle();
@@ -476,8 +459,6 @@ impl State {
             }
             ToClient::Plugin { from, text } => self.on_peer_message(from, text),
             ToClient::Notice(text) => self.warn(text),
-            ToClient::Bitrate(bits) => self.voice_bitrate = bits.min(i32::MAX as u32) as i32,
-            ToClient::VoiceActivation(allowed) => self.voice_activation = allowed,
             ToClient::Welcome { .. } | ToClient::Refused(_) => {}
         }
         self.settle();

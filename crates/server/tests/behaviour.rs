@@ -27,11 +27,11 @@ fn start(config: Config) -> SocketAddr {
 }
 
 async fn join(server: SocketAddr, name: &str) -> Dummy {
-    Dummy::join(&endpoint().unwrap(), server, name, "sesame", EXTRAS).await.unwrap()
+    Dummy::join(&endpoint().unwrap(), server, name, "sesame").await.unwrap()
 }
 
 async fn refusal(server: SocketAddr, name: &str, password: &str) -> String {
-    let result = Dummy::join(&endpoint().unwrap(), server, name, password, EXTRAS).await;
+    let result = Dummy::join(&endpoint().unwrap(), server, name, password).await;
     result.err().expect("it let them in").to_string()
 }
 
@@ -60,8 +60,7 @@ async fn listen(who: &Dummy) -> Vec<(u16, Voice)> {
 async fn people_come_move_and_go() {
     let server = start(Config { voice_kbps: 500, ..config() });
     let mut ann = join(server, "Ann").await;
-    assert_eq!(ann.level, EXTRAS);
-    assert_eq!(ann.wait(|m| if let ToClient::Bitrate(b) = m { Some(*b) } else { None }).await.unwrap(), 160_000);
+    assert_eq!(ann.rules.voice_bits, 160_000);
     let mut second = join(server, " Ann\u{200b} ").await;
     let me = second.users.iter().find(|u| u.id == second.id).unwrap();
     assert_eq!(me.name, "Ann (1)");
@@ -79,7 +78,7 @@ async fn people_come_move_and_go() {
     };
     let expected = Person { id, country: Country::new("NO"), quality: Some(quality) };
     assert_eq!(ann.wait(known).await.unwrap(), expected);
-    assert_eq!(join(server, "Late").await.wait(known).await.unwrap(), expected);
+    assert!(join(server, "Late").await.people.contains(&expected));
 
     let muted = Status { microphone_muted: true, ..Status::default() };
     second.say(&ToServer::Status(muted)).await.unwrap();
@@ -96,42 +95,23 @@ async fn people_come_move_and_go() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn earlier_clients_get_only_what_they_know() {
-    let server = start(config());
-    for level in [0, PEOPLE] {
-        let mut early = Dummy::join(&endpoint().unwrap(), server, "Early", "sesame", level).await.unwrap();
-        let mut late = join(server, "Late").await;
-        late.say(&ToServer::Country(Country::new("NO"))).await.unwrap();
-        // These are collected for a moment.
-        tokio::time::sleep(Duration::from_millis(400)).await;
-        late.say(&ToServer::Status(Status { sound_muted: true, ..Status::default() })).await.unwrap();
-        let mut people = false;
-        loop {
-            match early.hear().await.unwrap().expect("the status comes last") {
-                ToClient::Bitrate(_) | ToClient::VoiceActivation(_) => panic!("level {level} does not know this"),
-                ToClient::People(_) => people = true,
-                ToClient::Status { .. } => break,
-                _ => {}
-            }
-        }
-        assert_eq!(people, level >= PEOPLE);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn refusals() {
     let server = start(Config { max_users: 1, ..config() });
     assert_eq!(refusal(server, " \u{200b}", "sesame").await, "refused: Please choose a name.");
     let _ann = join(server, "Ann").await;
     assert_eq!(refusal(server, "Bob", "sesame").await, format!("refused: {FULL}"));
 
-    // A client from the future.
-    let connection = endpoint().unwrap().connect(server, TLS_NAME).unwrap().await.unwrap();
-    let (mut send, mut incoming) = connection.open_bi().await.unwrap();
-    let hello = ToServer::Hello { version: VERSION + 1, name: "Zoe".into(), password: "sesame".into() };
-    send.write_all(&encode(&hello)).await.unwrap();
-    let answer = receive::<ToClient>(&mut incoming, MAX_MESSAGE).await.unwrap().unwrap();
-    assert!(matches!(&answer, ToClient::Refused(r) if r.contains("Please update")), "{answer:?}");
+    // Clients from the past and the future.
+    for (hello, expected) in [
+        (&b"\x00\x01\x03Ann\x06sesame\x02"[..], "Your CRATE is too old"),
+        (b"\x00\x63whatever", "This server is too old"),
+    ] {
+        let connection = endpoint().unwrap().connect(server, TLS_NAME).unwrap().await.unwrap();
+        let (mut send, mut incoming) = connection.open_bi().await.unwrap();
+        send.write_all(&[&(hello.len() as u32).to_le_bytes(), hello].concat()).await.unwrap();
+        let answer = receive::<ToClient>(&mut incoming, MAX_MESSAGE).await.unwrap().unwrap();
+        assert!(matches!(&answer, ToClient::Refused(r) if r.starts_with(expected)), "{answer:?}");
+    }
 
     assert!(Server::bind(Config { channels: vec![], ..config() }, &Identity::generate().unwrap()).is_err());
 }
@@ -251,7 +231,7 @@ async fn nonsense_ends_the_connection() {
     let server = start(config());
     let mut ann = join(server, "Ann").await;
     let hello = |body: &[u8], claimed: u32| [&claimed.to_le_bytes(), body].concat();
-    let long_name = greeting(&"x".repeat(MAX_REQUEST), "sesame", EXTRAS);
+    let long_name = greeting(&"x".repeat(MAX_REQUEST), "sesame");
     let cases = [
         hello(&[], u32::MAX),
         hello(&[], MAX_REQUEST as u32 + 1),
@@ -267,7 +247,7 @@ async fn nonsense_ends_the_connection() {
         tokio::time::timeout(Duration::from_secs(2), connection.closed()).await.expect("it was tolerated");
     }
     // Once inside, too.
-    for bytes in [greeting("Eve", "sesame", 0), hello(&[250; 40], 40), hello(&[], 1 << 20)] {
+    for bytes in [greeting("Eve", "sesame"), hello(&[250; 40], 40), hello(&[], 1 << 20)] {
         let mut eve = join(server, "Eve").await;
         let _ = eve.send.write_all(&bytes).await;
         tokio::time::timeout(Duration::from_secs(2), eve.connection.closed()).await.expect("it was tolerated");
@@ -430,7 +410,7 @@ async fn a_bad_line_does_not_delay_voices() {
     const TALKERS: usize = 20;
     const PACKETS: usize = 300;
     let server = start(config());
-    let bob = Dummy::join(&endpoint().unwrap(), bad_line(server).await, "Bob", "sesame", EXTRAS).await.unwrap();
+    let bob = Dummy::join(&endpoint().unwrap(), bad_line(server).await, "Bob", "sesame").await.unwrap();
     let mut talkers = Vec::new();
     for i in 0..TALKERS {
         talkers.push(join(server, &format!("Talker {i}")).await);
@@ -466,14 +446,8 @@ async fn a_bad_line_does_not_delay_voices() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_server_can_insist_on_push_to_talk() {
-    let rule = |m: &ToClient| if let ToClient::VoiceActivation(allowed) = m { Some(*allowed) } else { None };
-    assert!(join(start(config()), "Ann").await.wait(rule).await.unwrap());
+    assert!(join(start(config()), "Ann").await.rules.voice_activation);
     let strict: Config =
         toml::from_str("password = \"sesame\"\nvoice_activation = false\nlisten = \"127.0.0.1:0\"").unwrap();
-    let server = start(strict);
-    assert!(!join(server, "Ann").await.wait(rule).await.unwrap());
-    // Earlier clients can only be asked.
-    let mut early = Dummy::join(&endpoint().unwrap(), server, "Early", "sesame", PEOPLE).await.unwrap();
-    let asked = early.wait(|m| if let ToClient::Notice(n) = m { Some(n.clone()) } else { None }).await.unwrap();
-    assert!(asked.contains("Only push to talk"), "{asked}");
+    assert!(!join(start(strict), "Ann").await.rules.voice_activation);
 }

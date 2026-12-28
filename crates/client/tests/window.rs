@@ -10,7 +10,7 @@ use acre_client::update::{Progress, Status as Update};
 use acre_client::window::App;
 use acre_client::{install, setup};
 use acre_dummy::{endpoint, Dummy};
-use acre_proto::{Country, Quality, Status, ToServer, Voice, EXTRAS};
+use acre_proto::{Country, Quality, Status, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
 use acre_update::Version;
 use eframe::egui;
@@ -145,7 +145,7 @@ fn run(runtime: &Runtime, config: acre_server::Config) -> (SocketAddr, tokio::sy
 
 fn join(runtime: &Runtime, server: SocketAddr, name: &str) -> Dummy {
     let _guard = runtime.enter();
-    runtime.block_on(Dummy::join(&endpoint().unwrap(), server, name, "sesame", EXTRAS)).unwrap()
+    runtime.block_on(Dummy::join(&endpoint().unwrap(), server, name, "sesame")).unwrap()
 }
 
 #[test]
@@ -479,7 +479,7 @@ fn a_hundred_and_twenty_people_are_drawn_quickly() {
     let others: Vec<Dummy> = (0..119)
         .map(|n| {
             let name = format!("Player {n}");
-            let mut d = runtime.block_on(Dummy::join(&from, server, &name, "sesame", EXTRAS)).unwrap();
+            let mut d = runtime.block_on(Dummy::join(&from, server, &name, "sesame")).unwrap();
             runtime.block_on(d.say(&ToServer::Country(Country::new("SE")))).unwrap();
             d
         })
