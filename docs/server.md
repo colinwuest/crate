@@ -28,6 +28,7 @@ By default the files are in the current folder. Another can be given:
 name = "Example Group"       # shown to players
 listen = "0.0.0.0:9990"      # use "[::]:9990" for IPv6
 password = "choose one"
+admin_password = ""          # for kicking and banning; see "Administrators"
 max_users = 128
 check_for_updates = true     # look for new versions; see "Updating"
 automatic_updates = true     # and install them when nobody is in a mission
@@ -36,9 +37,17 @@ voice_activation = true      # false: everyone has to use push to talk
 
 [[channels]]                 # people arrive in the first channel
 name = "Lobby"
+symbol = "🏠"                 # optional; one character, shown before the name
 
 [[channels]]                 # missions are matched to a channel with ACRE in its name
 name = "ACRE"
+
+[[channels]]
+name = "Training"
+
+[[channels]]
+name = "Pilots"
+inside = "Training"          # optional; a channel further up in this list
 
 [[channels]]
 name = "Staff"
@@ -49,9 +58,46 @@ Without a password, anyone who finds the server can join. Changes take effect wh
 server is started again.
 
 Clients set themselves to `voice_kbps` and `voice_activation` when they connect; nobody can
-choose otherwise in Settings. CRATE 0.1.0 knows neither: it always sends its own quality,
-and is only asked in words not to use voice activation. The server cannot tell what opened
-a microphone, so a modified client could get around that too.
+choose otherwise in Settings. The server cannot tell what opened a microphone, so a
+modified client could get around the latter.
+
+### Channels
+
+Channels can be inside others, as deep as you like. This only arranges the list: people
+hear those in the same channel, not those in the channels around or inside it.
+
+Symbols are drawn in one colour. Most emoji work, as do letters and signs such as ★ or ✚.
+Flags do not, as they consist of two characters.
+
+## Administrators
+
+Whoever enters the `admin_password` in CRATE's Settings, under *Administration*, is an
+administrator until they disconnect. A shield next to the name shows it to everyone. Use a
+different password from the one for joining, and keep it to a few people: administrators can
+also kick and ban each other. Without an `admin_password` there are none.
+
+Administrators right-click a name to
+
+- **kick** someone, who can come back at once, or
+- **ban** them, which disconnects them and refuses their PC from then on, whatever name they
+  use. Someone who has just left can still be banned from a dialogue that is already open.
+
+Both can have a reason, which the person gets to read. Settings lists the bans, with a button
+to lift each.
+
+Bans are kept in `bans.toml`, next to `server.toml`. Stop the server before you edit it.
+
+### How a banned PC is recognised
+
+The client identifies the PC by two things: the id in its mainboard, and the id Windows got
+when it was installed. One of them is enough, so neither a new installation nor a new
+mainboard alone gets around a ban. The server receives only digests of them, which are
+different for each server. They do not tell it what is in the PC, and two servers cannot find
+out whether they know the same person.
+
+This stops people who install CRATE again or change their name. It does not stop someone who
+modifies the client to send other ids. If that happens, change the server's password. Rarely,
+PCs share an id because they were set up as copies of each other.
 
 ## Which channel a mission uses
 
@@ -89,10 +135,11 @@ This installs the latest version at once, but the server has to be restarted to 
 - Ready-made servers exist for 64-bit Windows and Linux on x86. Elsewhere, build the new
   version yourself.
 
-**CRATE 0.1.0 cannot do any of this yet.** Update it once by hand: stop it, replace the
-program, and start it again. Keep `server.toml` and the two `.der` files.
-
-Clients and servers of different versions work together.
+**From 0.1 to 0.2, clients and servers have to change together.** Neither works with the
+other's older version, and says so. Clients update when they are next started, and the server
+when nobody is in a mission; `crate-server --update` and a restart avoid the wait. 0.1.0
+cannot update itself: stop it, replace the program, and start it again. Keep `server.toml` and
+the two `.der` files.
 
 ## Bandwidth
 
@@ -120,16 +167,18 @@ yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
 - Clients remember the server's identity at the first connection and refuse a different
   one, as SSH does.
 - `server.toml` holds the passwords as plain text. Protect the folder.
+- `bans.toml` holds the names of banned people, the reasons, and the digests of their PCs.
+  Of everyone else the server keeps nothing.
 - Everyone on the server sees each other's name, channel, chosen flag, ping and packet
   loss. Addresses are shown only in the server's own output.
 - **Guessing passwords:** after five wrong ones, an address has to wait, about 20 seconds
-  for each further try. Channel passwords allow 20 at first. People behind the same router
+  for each further try. The administrator password has its own five; channel passwords allow
+  20 at first. People behind the same router
   share an address.
 - **Flooding:** an address can have ten connections waiting to get in. Whoever is in and
   sends far too much is disconnected, and excess voice is dropped.
 - **Pretending to be someone else:** the server says who sent what, so nobody can speak or
   act as another. Invisible characters are removed from names. Names are not accounts,
   though: anyone with the password can call themselves anything that is not taken.
-- **Not covered:** someone who has the password can disturb by talking, and there is no way
-  to ban them other than changing it. Attacks that fill the server's line have to be
+- **Not covered:** a ban can be evaded with a modified client, as described above. Attacks that fill the server's line have to be
   stopped by its hosting provider.

@@ -175,7 +175,13 @@ pub enum ToServer {
     Quality(Quality),
     /// Asks to become an administrator, with the password for that.
     Admin(String),
-    // Only from administrators:
+    /// Only from administrators.
+    Order(Order),
+}
+
+/// What administrators can do.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub enum Order {
     Kick {
         id: u16,
         reason: String,

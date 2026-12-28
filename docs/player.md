@@ -47,11 +47,11 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
 - At the top: time connected, ping, and packet loss of what you send and hear. Point at it
   for details. The button next to it disconnects. The server's name is in the window's title.
 - **Channels:** double-click one to join it, or press the arrow that appears when the pointer is on it.
-  The number is how many people are there.
+  The number is how many people are there. Channels inside another are set in below it.
 - **People:** the line turns green while someone talks. Right-click a name to change how
   loud that person is for you.
 - **Icons:** a gamepad for people in the game, a crossed-out microphone or speaker for those
-  who muted themselves, a yellow speaker for those you silenced. The one at the bottom left
+  who muted themselves, a yellow speaker for those you silenced, a shield for administrators. The one at the bottom left
   turns green while you talk, and shows whether you do so directly, on a radio or on the
   intercom. Point at any icon to see what it means.
 - **Flag:** the country set in that person's Windows. It is not worked out from the
@@ -88,6 +88,12 @@ The window is light or dark as chosen in Windows' settings, under *Personalisati
 ACRE2's own options in Arma for global and premix volume apply too. Its option for
 switching channels has no effect; the setting here decides.
 
+If the server has administrators, there is also a field for their password. Entering it lets
+you kick and ban people by right-clicking their names; the
+[server guide](server.md#administrators) has the details. CRATE never saves this password.
+
+<img src="images/ban.png" width="400" alt="A dialogue asking whether to ban somebody, with a field for the reason">
+
 Settings are kept in `%APPDATA%\crate-voice\config.toml`. **The server password is stored
 there as plain text.**
 
@@ -112,6 +118,19 @@ version of ACRE2 that CRATE does not [support](../README.md#supported-versions-o
 They must be in the same channel, have their Arma 3 connected (a gamepad is shown next to their name),
 and be within earshot or on your radio channel.
 
+**"Your CRATE is too old for this server", or the other way round.**
+Restart CRATE, which installs the new version if there is one. If it is the server that is too
+old, tell whoever runs it.
+
+**"You are banned from this server."**
+Only the server's administrators can lift that.
+
 **"This server's identity is not the one remembered from before."**
 Ask whoever runs the server whether it was reinstalled. If so, press *Trust the new
 identity*. If not, somebody may be impersonating it.
+
+## What a server learns about you
+
+Your name, channel, flag, ping and packet loss, which everyone there sees; your internet
+address; and two digests that identify your PC, so that people can be banned. The digests are
+different for each server and do not reveal anything about the PC.

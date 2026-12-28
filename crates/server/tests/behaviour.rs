@@ -488,9 +488,9 @@ async fn administrators_have_a_password() {
 
     // Without it, nothing happens.
     for nothing in [
-        ToServer::Kick { id: ann.id, reason: String::new() },
-        ToServer::Ban { id: ann.id, reason: String::new() },
-        ToServer::LiftBan(1),
+        ToServer::Order(Order::Kick { id: ann.id, reason: String::new() }),
+        ToServer::Order(Order::Ban { id: ann.id, reason: String::new() }),
+        ToServer::Order(Order::LiftBan(1)),
     ] {
         eve.say(&nothing).await.unwrap();
     }
@@ -526,10 +526,10 @@ async fn kicks_and_bans() {
 
     // Not oneself, nor whom nobody knows.
     for id in [ann.id, 999] {
-        ann.say(&ToServer::Kick { id, reason: String::new() }).await.unwrap();
+        ann.say(&ToServer::Order(Order::Kick { id, reason: String::new() })).await.unwrap();
     }
-    ann.say(&ToServer::Ban { id: 999, reason: String::new() }).await.unwrap();
-    ann.say(&ToServer::Kick { id: bob.id, reason: " too\u{202e} loud ".into() }).await.unwrap();
+    ann.say(&ToServer::Order(Order::Ban { id: 999, reason: String::new() })).await.unwrap();
+    ann.say(&ToServer::Order(Order::Kick { id: bob.id, reason: " too\u{202e} loud ".into() })).await.unwrap();
     assert_eq!(dismissed(&mut bob).await, "Ann kicked you from this server: too loud");
     left(&mut cat, bob.id).await;
     // Whoever does not leave is made to. Meanwhile nobody listens to them.
@@ -541,7 +541,7 @@ async fn kicks_and_bans() {
     let pc = |others: &[&str]| ["Bob"].iter().chain(others).map(|n| machine(n)).collect::<Vec<_>>();
     let mut bob = from_pc("Bob", pc(&["windows"])).await.unwrap();
     let mut double = from_pc("Double", pc(&[])).await.unwrap();
-    ann.say(&ToServer::Ban { id: bob.id, reason: "still loud".into() }).await.unwrap();
+    ann.say(&ToServer::Order(Order::Ban { id: bob.id, reason: "still loud".into() })).await.unwrap();
     for who in [&mut bob, &mut double] {
         assert_eq!(dismissed(who).await, "Ann banned you from this server: still loud");
         who.connection.close(0u32.into(), b"");
@@ -558,22 +558,22 @@ async fn kicks_and_bans() {
     // Leaving quickly does not help.
     cat.connection.close(0u32.into(), b"");
     left(&mut ann, cat.id).await;
-    ann.say(&ToServer::Ban { id: cat.id, reason: String::new() }).await.unwrap();
+    ann.say(&ToServer::Order(Order::Ban { id: cat.id, reason: String::new() })).await.unwrap();
     assert_eq!(banned(&mut ann).await[0].name, "Cat");
     assert_eq!(refusal(address, "Cat", "sesame").await, "refused: You are banned from this server.");
     assert!(std::fs::read_to_string(folder.join("bans.toml")).unwrap().contains("still loud"));
 
     let own = from_pc("Second", vec![machine("Ann")]).await.unwrap();
-    ann.say(&ToServer::Ban { id: own.id, reason: String::new() }).await.unwrap();
+    ann.say(&ToServer::Order(Order::Ban { id: own.id, reason: String::new() })).await.unwrap();
     assert_eq!(told(&mut ann).await, "That is the PC you are using yourself.");
 
     for _ in 0..2 {
-        ann.say(&ToServer::LiftBan(list[0].number)).await.unwrap();
+        ann.say(&ToServer::Order(Order::LiftBan(list[0].number))).await.unwrap();
         assert_eq!(banned(&mut ann).await.len(), 1);
     }
     from_pc("Bob", pc(&[])).await.unwrap();
 
     std::fs::remove_dir_all(&folder).unwrap();
-    ann.say(&ToServer::Ban { id: own.id + 1, reason: String::new() }).await.unwrap();
+    ann.say(&ToServer::Order(Order::Ban { id: own.id + 1, reason: String::new() })).await.unwrap();
     assert!(told(&mut ann).await.contains("could not save"));
 }

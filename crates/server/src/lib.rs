@@ -681,19 +681,19 @@ fn with_reason(what: &str, reason: &str) -> String {
 
 /// What only administrators can do. Whoever is none is not listened to; the client does not
 /// offer it to them.
-fn administer(shared: &Shared, me: u16, message: ToServer) {
+fn administer(shared: &Shared, me: u16, order: Order) {
     let mut guard = shared.peers.write();
     let peers = &mut guard.0;
     let Some(admin) = peers.get(&me).filter(|p| p.user.admin) else { return };
     let by = admin.user.name.clone();
-    match message {
-        ToServer::Kick { id, reason } => {
+    match order {
+        Order::Kick { id, reason } => {
             let Some(name) = peers.get(&id).filter(|_| id != me).map(|p| p.user.name.clone()) else { return };
             let reason = tidy(&reason, MAX_REASON);
             println!("#{id} {name:?} was kicked by {by:?}: {reason}");
             shared.remove(peers, id, Some(with_reason(&format!("{by} kicked you from this server"), &reason)));
         }
-        ToServer::Ban { id, reason } => {
+        Order::Ban { id, reason } => {
             let known = peers.get(&id).map(|p| (p.user.name.clone(), p.machines.clone()));
             let left = || shared.gone.lock().iter().find(|g| g.0.id == id).map(|g| (g.0.name.clone(), g.1.clone()));
             let Some((name, machines)) = known.or_else(left) else { return };
@@ -716,7 +716,7 @@ fn administer(shared: &Shared, me: u16, message: ToServer) {
             drop(bans);
             tell_bans(shared, saved);
         }
-        ToServer::LiftBan(number) => {
+        Order::LiftBan(number) => {
             drop(guard);
             let lifted = shared.bans.lock().lift(number);
             if let Ok(Some(entry)) = &lifted {
@@ -724,7 +724,6 @@ fn administer(shared: &Shared, me: u16, message: ToServer) {
             }
             tell_bans(shared, lifted.map(drop));
         }
-        _ => unreachable!("not for administrators"),
     }
 }
 
@@ -739,10 +738,6 @@ fn tell_bans(shared: &Shared, saved: Result<()>) {
 }
 
 fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Result<()> {
-    if matches!(message, ToServer::Kick { .. } | ToServer::Ban { .. } | ToServer::LiftBan(_)) {
-        administer(shared, id, message);
-        return Ok(());
-    }
     let mut guard = shared.peers.write();
     let peers = &mut guard.0;
     let Some(me) = peers.get_mut(&id) else { return Ok(()) };
@@ -807,7 +802,10 @@ fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Resul
             };
             Shared::tell(me, &encode(&ToClient::Notice(problem.into())));
         }
-        ToServer::Kick { .. } | ToServer::Ban { .. } | ToServer::LiftBan(_) => unreachable!("handled above"),
+        ToServer::Order(order) => {
+            drop(guard);
+            administer(shared, id, order);
+        }
         ToServer::Plugin(text) => {
             let channel = me.user.channel;
             if !may_say(id, &text) {

@@ -1,5 +1,20 @@
 # Changes
 
+## 0.2.0
+
+**Clients and servers have to be updated together.** 0.2 does not work with 0.1, and says so.
+Both update themselves: clients when they are next started, servers when nobody is in a
+mission, or at once with `crate-server --update` and a restart.
+
+- Administrators: with an `admin_password` in `server.toml`, whoever enters it in Settings can
+  kick and ban people by right-clicking their names, with a reason if they like. Bans apply to
+  the PC, not the name, and can be lifted in Settings. The
+  [server guide](docs/server.md#administrators) tells how a PC is recognised, and what the
+  server learns.
+- Channels can be inside others, with `inside = "Training"`.
+- Channels can have symbols, with `symbol = "🚁"`.
+- While reconnecting, the Cancel button stays where it is.
+
 ## 0.1.3
 
 - A new logo: a crate under a parachute that is also radio waves.

@@ -10,7 +10,7 @@ use acre_client::update::{Progress, Status as Update};
 use acre_client::window::App;
 use acre_client::{install, setup};
 use acre_dummy::{endpoint, Dummy};
-use acre_proto::{Country, Quality, Status, ToClient, ToServer, Voice};
+use acre_proto::{Country, Order, Quality, Status, ToClient, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
 use acre_update::Version;
 use eframe::egui;
@@ -888,6 +888,6 @@ fn administrators_kick_and_ban() {
     let mut dan = join(&runtime, server, "Dan");
     runtime.block_on(dan.say(&ToServer::Admin("boss".into()))).unwrap();
     let id = ann.state.lock().online().unwrap().id;
-    runtime.block_on(dan.say(&ToServer::Kick { id, reason: String::new() })).unwrap();
+    runtime.block_on(dan.say(&ToServer::Order(Order::Kick { id, reason: String::new() }))).unwrap();
     ann.wait_for("Dan kicked you from this server.");
 }

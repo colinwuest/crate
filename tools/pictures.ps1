@@ -52,10 +52,9 @@ function Save-Window($window, $file) {
 }
 
 # One at a time, as only the window in front has a frame at its best.
-foreach ($p in ('main', 'light', 'in-game'), ('main', 'dark', 'in-game-dark'), ('login', 'light', 'connect'), ('settings', 'light', 'settings')) {
-    $process = Start-Process $Scene $p[0], $p[1] -PassThru -WindowStyle Normal
-    Start-Sleep 1
-    $process.Refresh()
+foreach ($p in ('main', 'light', 'in-game'), ('main', 'dark', 'in-game-dark'), ('login', 'light', 'connect'), ('settings', 'light', 'settings'), ('ban', 'light', 'ban')) {
+    $process = Start-Process $Scene $p[0], $p[1] -PassThru -NoNewWindow
+    do { Start-Sleep -Milliseconds 200; $process.Refresh() } while ($process.MainWindowTitle -notlike 'CRATE*' -and -not $process.HasExited)
     $window = $process.MainWindowHandle
     # Away from the pointer, which would make it explain what it is on.
     $screen = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea

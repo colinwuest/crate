@@ -6,7 +6,7 @@ use crate::config::{Activation, Config};
 use crate::jitter::Stream;
 use crate::stats::{Report, Stats, Totals};
 use acre_core::{channel, Action, Engine, Whereabouts, FRAME};
-use acre_proto::{Ban, Channel, Country, Person, Quality, Status, ToClient, ToServer, User, Voice};
+use acre_proto::{Ban, Channel, Country, Order, Person, Quality, Status, ToClient, ToServer, User, Voice};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -364,11 +364,11 @@ impl State {
 
     /// Kicks somebody, or also bans them. Only for administrators, like the next.
     pub fn dismiss(&mut self, id: u16, ban: bool, reason: String) {
-        self.send(if ban { ToServer::Ban { id, reason } } else { ToServer::Kick { id, reason } });
+        self.send(ToServer::Order(if ban { Order::Ban { id, reason } } else { Order::Kick { id, reason } }));
     }
 
     pub fn lift_ban(&mut self, number: u32) {
-        self.send(ToServer::LiftBan(number));
+        self.send(ToServer::Order(Order::LiftBan(number)));
     }
 
     pub fn set_muted(&mut self, microphone: bool, sound: bool) {

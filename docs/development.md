@@ -21,7 +21,7 @@ The server also builds on Linux:
 | What | Where |
 | --- | --- |
 | Message parsing, sound upload, channel choice, engine behaviour, version recognition | `crates/core` |
-| Encoding, compatibility with earlier versions, quality grades | `crates/proto` |
+| Encoding, recognising other versions, quality grades | `crates/proto` |
 | Configuration, rate limits, and the server under attack by an imitation client (`crates/dummy`) | `crates/server` |
 | Signatures, damaged downloads, versions | `crates/update` |
 | Every button and setting of the window | `crates/client/tests/window.rs` (Windows) |

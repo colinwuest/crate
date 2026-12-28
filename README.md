@@ -32,6 +32,8 @@ written in Rust. The Arma mod stays exactly as it is.
 - **Shows how the connection is doing:** ping and packet loss, and signal bars next to
   every name.
 - **Reconnects by itself** and returns you to your channel.
+- **For those who run a server:** kick and ban, channels inside channels with symbols of
+  their own, and limits on sound quality and voice activation.
 - **Installs in one click and keeps itself up to date**, without administrator rights.
 - **Can be tried alone.** A helper gives an AI soldier in your own mission a voice.
 
@@ -50,7 +52,7 @@ written in Rust. The Arma mod stays exactly as it is.
 - Someone has to run the server. It is one small program; see the
   [server guide](docs/server.md).
 - The client needs 64-bit Windows 10 or 11.
-- There is no text chat, and there are no admin tools such as kicking or banning.
+- There is no text chat.
 
 ## Getting started
 

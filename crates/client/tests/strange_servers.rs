@@ -84,6 +84,7 @@ fn news_that_make_no_sense_do_no_harm() {
         ToClient::Moved { id: 98, channel: 0 },
         ToClient::Status { id: 97, status: Status::default() },
         ToClient::Joined(user(8, 1)),
+        ToClient::Moved { id: 8, channel: 2 },
         ToClient::Admin(96),
         ToClient::Plugin { from: 5, text: "ext_remoteStopSpeaking:5,2:5,".into() },
         ToClient::Notice("the end".into()),
