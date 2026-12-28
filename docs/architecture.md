@@ -1,0 +1,76 @@
+# How it works
+
+```mermaid
+flowchart LR
+    subgraph PC["Each player's PC"]
+        Arma["Arma 3 with the<br>unmodified ACRE2 mod"]
+        subgraph Client["crate-voice"]
+            Engine["Engine<br>(acre-core)"]
+            Audio["Microphone, mixing,<br>speakers"]
+        end
+        Arma <-->|"two named pipes"| Engine
+        Engine <--> Audio
+    end
+    Client <-->|"QUIC over UDP:<br>control and voice"| Server["crate-server"]
+    Server <--> Others["Other players"]
+```
+
+In the original setup, ACRE2's game extension talks over two named pipes to a plugin
+inside TeamSpeak. The plugin decides what everybody hears, and TeamSpeak carries the
+voices. CRATE opens the same pipes and gives the same answers, so the mod cannot tell the
+difference.
+
+## The parts
+
+| Folder | |
+| --- | --- |
+| `crates/core` | The engine: everything ACRE2's plugin did, independent of network and sound devices. Takes game messages and voices, gives mixed audio and things to do |
+| `crates/proto` | The messages between client and server |
+| `crates/server` | `crate-server`: channels, who is where, passing on voices |
+| `crates/client` | `crate-voice`, the client with its window, and `crate-test`, the [test voice](test-voice.md) |
+| `crates/oracle` | A development tool that compares the engine with the original plugin |
+
+The internal names begin with `acre-` because the program had a different name at first.
+
+## From one microphone to another ear
+
+1. **Capture.** The device's sound is converted to 48 kHz mono.
+2. **Cleaning.** Background noise is removed
+   ([nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust port of RNNoise). The same
+   step estimates whether someone is speaking, for voice activation.
+3. **Levelling.** Speech is brought to -18 dB. It adapts only during speech and slowly, so
+   a raised voice still sounds raised. This happens before sending, so that ACRE2's
+   distances and radio effects work on voices of equal loudness.
+4. **Encoding.** Opus, 40 kbit/s, in packets of 20 ms. Each packet carries a rougher copy
+   of the one before it, in case that gets lost.
+5. **Network.** Unreliable QUIC datagrams through the server.
+6. **Jitter buffer.** Collects 60 ms before playing, puts packets in order, and fills gaps
+   from the copy or by concealment.
+7. **Effects.** Radio distortion, static, loudspeaker sound or the scrambling of foreign
+   languages, according to what the game says about that speaker.
+8. **Position.** Distance and direction are computed with X3DAudio, the Windows library
+   the original uses as well, in 10 ms blocks.
+9. **Playback** on the chosen device. Changed or unplugged devices are reopened.
+
+Outside a mission, everyone in a channel simply hears each other.
+
+## Which version of ACRE2 is running
+
+The mod asks for the plugin's version and complains about any but its own, without saying
+which it has. Mods since 2.10 follow up at once with questions about the voice server,
+which 2.9 does not have. The engine therefore holds its answer back until the next message
+arrives. Newer mods are told 2.14.0.1064, others 2.9.0.1042.
+
+What differs in sound: since 2.9.1 loudspeakers have less bass, and later versions have an
+option to turn radio static off.
+
+## Differences from the original
+
+These are deliberate:
+
+- Players' messages are tied to their sender by the server, so nobody can speak or act in
+  somebody else's name.
+- Sounds uploaded by the mod are kept on disk, so restarting the client in mid-mission
+  does not lose radio clicks.
+- Someone who joins while others are talking learns about them within moments.
+- Channel switching is decided by CRATE's setting, not the game's.

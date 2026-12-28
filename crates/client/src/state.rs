@@ -1,0 +1,555 @@
+//! What the client knows, and how its parts affect each other. The network, the
+//! game pipe, the audio callbacks and the window all go through one lock.
+
+use crate::config::{Activation, Config};
+use crate::jitter::Stream;
+use crate::stats::{Report, Stats, Totals};
+use acre_core::{channel, Action, Engine, Whereabouts, FRAME};
+use acre_proto::{Channel, Country, Person, Quality, Status, ToClient, ToServer, User, Voice};
+use parking_lot::Mutex;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{mpsc::SyncSender, Arc};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+
+pub type Shared = Arc<Mutex<State>>;
+
+pub struct Online {
+    pub id: u16,
+    pub server: String,
+    pub channels: Vec<Channel>,
+    pub users: BTreeMap<u16, User>,
+    outbox: UnboundedSender<ToServer>,
+    connection: quinn::Connection,
+    stats: Stats,
+    /// Country and connection of everyone, as far as told.
+    people: HashMap<u16, Person>,
+    /// The server passes such things on.
+    newer: bool,
+    told_country: Option<Country>,
+    told_quality: Option<(Quality, Instant)>,
+    /// Voice from people who have since left, so that totals never shrink.
+    departed: (u64, u64),
+}
+
+impl Online {
+    pub fn report(&self) -> Report {
+        self.stats.report()
+    }
+
+    pub fn person(&self, id: u16) -> Option<&Person> {
+        self.people.get(&id)
+    }
+
+    /// Lets the others know what changed about us; does nothing most of the time.
+    fn introduce(&mut self, country: Option<Country>) {
+        let quality = self.stats.quality();
+        self.people.insert(self.id, Person { id: self.id, country, quality: Some(quality) });
+        if !self.newer {
+            return;
+        }
+        if self.told_country != country {
+            self.told_country = country;
+            let _ = self.outbox.send(ToServer::Country(country));
+        }
+        let news = self.told_quality.is_none_or(|(old, at)| {
+            // The ping always wavers a little; that is not worth telling everyone.
+            let moved = old.ping_ms.abs_diff(quality.ping_ms) > 10 + old.ping_ms / 5;
+            let changed = moved || (old.loss_out, old.loss_in) != (quality.loss_out, quality.loss_in);
+            changed && at.elapsed() >= Duration::from_secs(3)
+        });
+        if news {
+            self.told_quality = Some((quality, Instant::now()));
+            let _ = self.outbox.send(ToServer::Quality(quality));
+        }
+    }
+
+    pub fn my_channel(&self) -> u16 {
+        self.users.get(&self.id).map_or(0, |u| u.channel)
+    }
+}
+
+#[allow(clippy::large_enum_variant)] // there is only one
+pub enum Link {
+    Offline,
+    Connecting,
+    Online(Online),
+}
+
+struct GameChannel {
+    wanted: String,
+    password: String,
+    server: String,
+}
+
+pub struct State {
+    pub config: Config,
+    pub config_path: Option<PathBuf>,
+    pub engine: Engine,
+    pub link: Link,
+    pub microphone_muted: bool,
+    pub sound_muted: bool,
+    /// The user's own push-to-talk key is held.
+    pub talk_key_down: bool,
+    pub transmitting: bool,
+    /// Loudness of the microphone, 0 to 1, and how speech-like it is.
+    pub input_level: f32,
+    pub input_speech: f32,
+    /// Lasting problems by area ("game", "microphone", ...), shown until resolved.
+    pub problems: BTreeMap<&'static str, String>,
+    pub notices: VecDeque<String>,
+    streams: HashMap<u16, Stream>,
+    /// "Stopped talking" messages held until the talker's last words have played.
+    stopping: HashMap<u16, (String, Instant)>,
+    game: Option<SyncSender<String>>,
+    game_channel: Option<GameChannel>,
+    /// Where the user was before the game moved them.
+    home: Option<(String, String)>,
+    /// The connection dropped, and this is when the next attempt starts.
+    pub retry_at: Option<Instant>,
+    /// Times the connection has dropped since the user asked for it.
+    pub drops: u32,
+    /// Last channel and its password, for reconnecting.
+    last_channel: Option<(String, String)>,
+    mix: Vec<i16>,
+}
+
+impl State {
+    pub fn new(config: Config, config_path: Option<PathBuf>) -> Self {
+        let mut engine = Engine::new(config.acre());
+        if let Some(dir) = config_path.as_ref().and_then(|p| p.parent()) {
+            engine.cache_sounds_in(dir.join("sounds"));
+        }
+        let mut problems = BTreeMap::new();
+        if !engine.has_spatial_audio() {
+            problems.insert(
+                "3D audio",
+                "Windows' positional audio library is missing; direction and distance will not work.".into(),
+            );
+        }
+        Self {
+            config,
+            config_path,
+            engine,
+            link: Link::Offline,
+            microphone_muted: false,
+            sound_muted: false,
+            talk_key_down: false,
+            transmitting: false,
+            input_level: 0.0,
+            input_speech: 0.0,
+            problems,
+            notices: VecDeque::new(),
+            streams: HashMap::new(),
+            stopping: HashMap::new(),
+            game: None,
+            game_channel: None,
+            home: None,
+            retry_at: None,
+            drops: 0,
+            last_channel: None,
+            mix: Vec::new(),
+        }
+    }
+
+    pub fn shared(self) -> Shared {
+        Arc::new(Mutex::new(self))
+    }
+
+    pub fn notice(&mut self, text: impl Into<String>) {
+        self.notices.push_back(text.into());
+        while self.notices.len() > 200 {
+            self.notices.pop_front();
+        }
+    }
+
+    pub fn save_config(&mut self) {
+        if let Some(Err(e)) = self.config_path.as_ref().map(|p| self.config.save(p)) {
+            self.notice(format!("Settings could not be saved: {e:#}"));
+        }
+    }
+
+    pub fn online(&self) -> Option<&Online> {
+        if let Link::Online(o) = &self.link {
+            Some(o)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_talking(&self, id: u16) -> bool {
+        match self.online() {
+            Some(o) if o.id == id => self.transmitting,
+            _ => self.streams.get(&id).is_some_and(Stream::is_playing),
+        }
+    }
+
+    fn send(&self, message: ToServer) {
+        if let Some(o) = self.online() {
+            let _ = o.outbox.send(message);
+        }
+    }
+
+    // ---- game ----------------------------------------------------------------
+
+    pub fn on_game_connected(&mut self, game: SyncSender<String>) {
+        self.game = Some(game);
+        self.engine.on_game_connected();
+        self.settle();
+        self.notice("Arma 3 connected.");
+        self.join_game_channel();
+    }
+
+    pub fn on_game_disconnected(&mut self) {
+        self.engine.on_game_disconnected();
+        self.settle();
+        self.game = None;
+        self.game_channel = None;
+        self.notice("Arma 3 disconnected.");
+    }
+
+    pub fn on_game_message(&mut self, text: &str) {
+        if text.starts_with("getVOIP") {
+            self.engine.whereabouts = self.whereabouts();
+        }
+        self.engine.on_game_message(text);
+        self.settle();
+    }
+
+    fn whereabouts(&self) -> Whereabouts {
+        let Some(o) = self.online() else { return Whereabouts::default() };
+        let channel = o.channels.iter().find(|c| c.id == o.my_channel());
+        let address = self.config.server.trim().to_lowercase();
+        Whereabouts {
+            server: o.server.clone(),
+            server_id: self.config.known_servers.get(&address).cloned().unwrap_or_default(),
+            channel: channel.map_or(String::new(), |c| c.name.clone()),
+            channel_id: channel.map_or(String::new(), |c| c.id.to_string()),
+        }
+    }
+
+    /// Carries out what the engine asked for and tells the server what changed.
+    fn settle(&mut self) {
+        for action in self.engine.take_actions() {
+            match action {
+                Action::Game(text) => {
+                    if let Some(g) = &self.game {
+                        // Full only if the game stopped reading; it catches up by itself.
+                        let _ = g.try_send(text);
+                    }
+                }
+                Action::Broadcast(text) => self.send(ToServer::Plugin(text)),
+                Action::JoinGameChannel { wanted, password, server } => {
+                    self.game_channel = Some(GameChannel { wanted, password, server });
+                    self.join_game_channel();
+                }
+                Action::LeaveGameChannel => {
+                    if let Some((name, password)) = self.home.take() {
+                        self.join_named(&name, password);
+                    }
+                }
+                Action::SettingsChanged => {
+                    self.config.set_acre(&self.engine.settings);
+                    self.save_config();
+                }
+            }
+        }
+        let status = Status {
+            microphone_muted: self.microphone_muted,
+            sound_muted: self.sound_muted,
+            in_game: self.engine.game_connected(),
+        };
+        let mut changed = false;
+        if let Link::Online(o) = &mut self.link {
+            if let Some(me) = o.users.get_mut(&o.id) {
+                changed = me.status != status;
+                me.status = status;
+            }
+        }
+        if changed {
+            self.send(ToServer::Status(status));
+        }
+    }
+
+    fn join_game_channel(&mut self) {
+        let Some(o) = self.online().filter(|_| self.config.follow_game) else { return };
+        let list: Vec<_> = o.channels.iter().map(|c| (c.id, c.name.clone())).collect();
+        let here = o.my_channel();
+        let here_name = list.iter().find(|c| c.0 == here).map_or("", |c| &c.1).to_owned();
+        let (found, password) = match &self.game_channel {
+            Some(g) => (channel::find(&list, &g.wanted, &g.server), g.password.clone()),
+            // The mission has not said which yet: any ACRE channel will do.
+            None if here_name.contains("ACRE") => return,
+            None => (channel::find(&list, "", ""), String::new()),
+        };
+        let found = found.or_else(|| list.iter().find(|c| c.1.contains("ACRE")).map(|c| c.0));
+        match found {
+            Some(id) if id != here => {
+                if self.home.is_none() {
+                    let password =
+                        self.last_channel.clone().filter(|l| l.0 == here_name).map_or(String::new(), |l| l.1);
+                    self.home = Some((here_name, password));
+                }
+                // What newer versions of the original try when the mission has none.
+                let password = if password.is_empty() { "acre".to_owned() } else { password };
+                self.join(id, password);
+            }
+            Some(_) => {}
+            None => self.notice("This voice server has no channel for the mission (none with \"ACRE\" in its name)."),
+        }
+    }
+
+    // ---- user ----------------------------------------------------------------
+
+    pub fn join(&mut self, channel: u16, password: String) {
+        if let Some(name) =
+            self.online().and_then(|o| o.channels.iter().find(|c| c.id == channel)).map(|c| c.name.clone())
+        {
+            self.last_channel = Some((name, password.clone()));
+            self.send(ToServer::Join { channel, password });
+        }
+    }
+
+    fn join_named(&mut self, name: &str, password: String) -> bool {
+        let id = self.online().and_then(|o| o.channels.iter().find(|c| c.name == name)).map(|c| c.id);
+        if let Some(id) = id {
+            self.join(id, password);
+        }
+        id.is_some()
+    }
+
+    pub fn set_muted(&mut self, microphone: bool, sound: bool) {
+        if sound != self.sound_muted {
+            // The server sends no voice meanwhile; that must not count as loss.
+            self.retire_streams();
+        }
+        self.microphone_muted = microphone;
+        self.sound_muted = sound;
+        self.settle();
+    }
+
+    // ---- voice server --------------------------------------------------------
+
+    pub fn on_online(
+        &mut self,
+        welcome: ToClient,
+        newer: bool,
+        outbox: UnboundedSender<ToServer>,
+        connection: quinn::Connection,
+    ) {
+        let ToClient::Welcome { id, server, channels, users } = welcome else { return };
+        self.notice(format!("Connected to {server}."));
+        let back = self.last_channel.take();
+        let users = users.into_iter().map(|u| (u.id, u)).collect();
+        let mut online = Online {
+            id,
+            server,
+            channels,
+            users,
+            outbox,
+            connection,
+            stats: Stats::new(),
+            people: HashMap::new(),
+            newer,
+            told_country: None,
+            told_quality: None,
+            departed: (0, 0),
+        };
+        online.introduce(self.config.country.country());
+        self.link = Link::Online(online);
+        if !newer {
+            self.notice(
+                "This server is an earlier version and does not pass on other people's flags and connection quality.",
+            );
+        }
+        self.retry_at = None;
+        self.engine.on_voice_connected(id);
+        self.settle();
+        let returned = back.is_some_and(|(name, password)| self.join_named(&name, password));
+        if !returned && self.engine.game_connected() {
+            self.join_game_channel();
+        }
+    }
+
+    pub fn on_offline(&mut self, next: Link) {
+        if let Link::Online(o) = &self.link {
+            o.connection.close(0u32.into(), b"");
+            self.notice("Disconnected from the voice server.");
+        }
+        self.forget_everyone();
+        self.link = next;
+        self.settle();
+    }
+
+    fn forget_everyone(&mut self) {
+        self.retire_streams();
+        self.stopping.clear();
+        self.engine.forget_peers();
+    }
+
+    fn retire_streams(&mut self) {
+        let ids: Vec<u16> = self.streams.keys().copied().collect();
+        ids.into_iter().for_each(|id| self.retire(id));
+    }
+
+    fn retire(&mut self, id: u16) {
+        let score = self.streams.remove(&id).map_or((0, 0), |s| s.score());
+        if let Link::Online(o) = &mut self.link {
+            o.departed = (o.departed.0 + score.0, o.departed.1 + score.1);
+        }
+    }
+
+    fn forget(&mut self, id: u16) {
+        self.retire(id);
+        self.stopping.remove(&id);
+        self.engine.on_peer_gone(id);
+    }
+
+    pub fn on_server_message(&mut self, message: ToClient) {
+        let Link::Online(o) = &mut self.link else { return };
+        let (me, here) = (o.id, o.my_channel());
+        match message {
+            ToClient::Joined(user) => {
+                let near = user.channel == here;
+                let text = format!("{} connected.", user.name);
+                o.users.insert(user.id, user);
+                self.notice(text);
+                if near {
+                    self.engine.announce_again();
+                }
+            }
+            ToClient::People(people) => {
+                for p in people.into_iter().filter(|p| p.id != me) {
+                    o.people.insert(p.id, p);
+                }
+            }
+            ToClient::Left(id) => {
+                o.people.remove(&id);
+                if let Some(u) = o.users.remove(&id) {
+                    self.notice(format!("{} disconnected.", u.name));
+                }
+                self.forget(id);
+            }
+            ToClient::Moved { id, channel } => {
+                let Some(u) = o.users.get_mut(&id) else { return };
+                let before = std::mem::replace(&mut u.channel, channel);
+                if id == me {
+                    self.forget_everyone();
+                    self.engine.announce_again();
+                } else if channel == here {
+                    self.engine.announce_again();
+                } else if before == here {
+                    self.forget(id);
+                }
+            }
+            ToClient::Status { id, status } => {
+                if let Some(u) = o.users.get_mut(&id).filter(|_| id != me) {
+                    u.status = status;
+                }
+            }
+            ToClient::Plugin { from, text } => self.on_peer_message(from, text),
+            ToClient::Notice(text) => self.notice(text),
+            ToClient::Welcome { .. } | ToClient::Refused(_) => {}
+        }
+        self.settle();
+    }
+
+    fn on_peer_message(&mut self, from: u16, text: String) {
+        if text.starts_with("ext_remoteStopSpeaking:") {
+            if self.streams.get(&from).is_some_and(|s| !s.is_idle()) {
+                self.stopping.insert(from, (text, Instant::now()));
+                return;
+            }
+        } else if let Some((stop, _)) = self.stopping.remove(&from) {
+            self.engine.on_peer_message(from, &stop);
+        }
+        self.engine.on_peer_message(from, &text);
+    }
+
+    pub fn on_voice(&mut self, from: u16, voice: Voice) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.streams.entry(from) {
+            let Ok(s) = Stream::new() else { return };
+            slot.insert(s);
+        }
+        self.streams.get_mut(&from).unwrap().push(voice);
+    }
+
+    /// Housekeeping; call every 10 ms or so.
+    pub fn tick(&mut self) {
+        let done: Vec<u16> = self
+            .stopping
+            .iter()
+            .filter(|(id, (_, since))| {
+                since.elapsed() > Duration::from_millis(250) || self.streams.get(id).is_none_or(Stream::is_idle)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in done {
+            let (stop, _) = self.stopping.remove(&id).unwrap();
+            self.engine.on_peer_message(id, &stop);
+        }
+        if let Link::Online(o) = &mut self.link {
+            if o.stats.is_due() {
+                let path = o.connection.stats().path;
+                let (heard, heard_lost) =
+                    self.streams.values().map(Stream::score).fold(o.departed, |a, s| (a.0 + s.0, a.1 + s.1));
+                o.stats.sample(
+                    Totals { sent: path.sent_packets, sent_lost: path.lost_packets, heard, heard_lost },
+                    path.rtt,
+                );
+                o.introduce(self.config.country.country());
+            }
+        }
+        self.settle();
+    }
+
+    // ---- audio ---------------------------------------------------------------
+
+    /// Decides whether this moment of microphone input goes out.
+    pub fn microphone_open(&mut self, speech: bool) -> bool {
+        let able = !self.microphone_muted && !self.sound_muted && !self.engine.is_silenced() && self.online().is_some();
+        let (direct, send) = match self.config.activation {
+            Activation::PushToTalk => (self.talk_key_down, self.talk_key_down || self.engine.wants_microphone()),
+            Activation::Voice => (speech, speech),
+        };
+        self.engine.set_direct(able && direct);
+        self.settle();
+        self.transmitting = able && send;
+        self.transmitting
+    }
+
+    pub fn send_voice(&self, voice: &Voice) {
+        if let Some(o) = self.online() {
+            let _ = o.connection.send_datagram(voice.to_server());
+        }
+    }
+
+    /// Produces the next 10 ms for the speakers (interleaved).
+    pub fn render(&mut self, out: &mut [i16], outputs: usize) {
+        self.mix.clear();
+        self.mix.resize(out.len(), 0);
+        for (&id, stream) in &mut self.streams {
+            let Some(mut voice): Option<[i16; FRAME]> = stream.pull() else { continue };
+            let user = if let Link::Online(o) = &self.link { o.users.get(&id) } else { None };
+            let gain = user.and_then(|u| self.config.people.get(&u.name)).copied().unwrap_or(1.0);
+            if gain != 1.0 {
+                acre_core::dsp::gain(&mut voice, gain);
+            }
+            if self.engine.in_control() {
+                self.engine.feed_voice(id, &mut voice);
+            } else if !self.engine.is_muted(id) {
+                for (frame, s) in self.mix.chunks_exact_mut(outputs).zip(voice) {
+                    // Front speakers only.
+                    frame.iter_mut().take(2).for_each(|o| *o = o.saturating_add(s));
+                }
+            }
+        }
+        self.engine.mix(out, outputs);
+        out.iter_mut().zip(&self.mix).for_each(|(o, m)| *o = o.saturating_add(*m));
+        let volume = if self.sound_muted { 0.0 } else { self.config.volume };
+        if volume != 1.0 {
+            acre_core::dsp::gain(out, volume);
+        }
+    }
+}

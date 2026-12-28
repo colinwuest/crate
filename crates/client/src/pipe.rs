@@ -1,0 +1,178 @@
+//! The two named pipes through which the ACRE2 game extension talks to its voice
+//! plugin. We are the server side, as the TeamSpeak plugin was.
+
+use crate::state::Shared;
+use anyhow::{bail, Result};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::Arc;
+use std::time::Duration;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::Pipes::*;
+
+#[derive(Clone)]
+pub struct Names {
+    /// We write, the game reads.
+    pub from_us: String,
+    /// The game writes, we read.
+    pub to_us: String,
+}
+
+impl Default for Names {
+    fn default() -> Self {
+        // Fixed by the extension DLL inside the mod.
+        Self { from_us: r"\\.\pipe\acre_comm_pipe_fromTS".into(), to_us: r"\\.\pipe\acre_comm_pipe_toTS".into() }
+    }
+}
+
+const BUFFER: usize = 10_240;
+/// The game reads into a buffer of this size; longer messages would arrive in pieces.
+const GAME_LIMIT: usize = 4096;
+const MAX_MESSAGE: usize = 1 << 20;
+
+struct Pipe(HANDLE);
+unsafe impl Send for Pipe {}
+unsafe impl Sync for Pipe {}
+
+impl Pipe {
+    fn create(name: &str) -> std::io::Result<Self> {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let handle = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                BUFFER as u32,
+                BUFFER as u32,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self(handle))
+    }
+
+    fn set_blocking(&self, blocking: bool) {
+        let mode = PIPE_READMODE_MESSAGE | if blocking { PIPE_WAIT } else { PIPE_NOWAIT };
+        unsafe { SetNamedPipeHandleState(self.0, &mode, std::ptr::null(), std::ptr::null()) };
+    }
+
+    /// Whether a client is on the line; starts listening again if one hung up.
+    fn poll_connected(&self) -> bool {
+        unsafe {
+            if ConnectNamedPipe(self.0, std::ptr::null_mut()) != 0 {
+                return false; // now listening
+            }
+            match GetLastError() {
+                ERROR_PIPE_CONNECTED => true,
+                ERROR_NO_DATA => {
+                    DisconnectNamedPipe(self.0);
+                    false
+                }
+                _ => false,
+            }
+        }
+    }
+
+    fn hang_up(&self) {
+        unsafe { DisconnectNamedPipe(self.0) };
+    }
+
+    /// Reads one whole message; `None` once the game is gone.
+    fn read(&self) -> Option<String> {
+        let mut message = Vec::new();
+        let mut buffer = [0u8; BUFFER];
+        loop {
+            let mut n = 0;
+            let ok = unsafe { ReadFile(self.0, buffer.as_mut_ptr(), BUFFER as u32, &mut n, std::ptr::null_mut()) } != 0;
+            let more = !ok && unsafe { GetLastError() } == ERROR_MORE_DATA;
+            if !ok && !more {
+                return None;
+            }
+            message.extend_from_slice(&buffer[..n as usize]);
+            if message.len() > MAX_MESSAGE {
+                return None;
+            }
+            if !more {
+                let end = message.iter().position(|&b| b == 0).unwrap_or(message.len());
+                return Some(String::from_utf8_lossy(&message[..end]).into_owned());
+            }
+        }
+    }
+
+    fn write(&self, text: &str) -> bool {
+        if text.len() >= GAME_LIMIT {
+            return true;
+        }
+        let bytes: Vec<u8> = text.bytes().chain([0]).collect();
+        let mut n = 0;
+        unsafe { WriteFile(self.0, bytes.as_ptr(), bytes.len() as u32, &mut n, std::ptr::null_mut()) != 0 }
+    }
+}
+
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Serves the game until `stop` is set (checked while no game is connected).
+pub fn start(state: Shared, names: Names, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            if let Err(e) = serve(&state, &names, &stop) {
+                state.lock().problems.insert("game", format!("{e:#}"));
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    })
+}
+
+fn serve(state: &Shared, names: &Names, stop: &AtomicBool) -> Result<()> {
+    let open = |name: &str| match Pipe::create(name) {
+        Err(e) if matches!(e.raw_os_error().map(|c| c as u32), Some(ERROR_ACCESS_DENIED | ERROR_PIPE_BUSY)) => {
+            bail!("Another program already holds the connection to Arma: TeamSpeak with its ACRE2 plugin, or a second copy of this one. Close it.")
+        }
+        other => Ok(other?),
+    };
+    let to_us = open(&names.to_us)?;
+    let from_us = open(&names.from_us)?;
+    state.lock().problems.remove("game");
+    while !stop.load(Ordering::Relaxed) {
+        // Evaluated separately: each poll also (re)starts listening.
+        let (a, b) = (from_us.poll_connected(), to_us.poll_connected());
+        if !(a && b) {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        from_us.set_blocking(true);
+        to_us.set_blocking(true);
+        let (sender, receiver) = sync_channel::<String>(4096);
+        std::thread::scope(|scope| {
+            scope.spawn(|| write_all(&from_us, receiver));
+            state.lock().on_game_connected(sender);
+            while let Some(message) = to_us.read() {
+                state.lock().on_game_message(&message);
+            }
+            // Drops the sender, and frees a writer stuck on a game that stopped reading.
+            state.lock().on_game_disconnected();
+            from_us.hang_up();
+            to_us.hang_up();
+        });
+        from_us.set_blocking(false);
+        to_us.set_blocking(false);
+    }
+    Ok(())
+}
+
+fn write_all(pipe: &Pipe, messages: Receiver<String>) {
+    for m in messages {
+        if !pipe.write(&m) {
+            return;
+        }
+    }
+}

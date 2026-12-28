@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/proto", "crates/server", "crates/client", "crates/oracle"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/colinwuest/crate"
+
+[workspace.dependencies]
+acre-core = { path = "crates/core" }
+acre-proto = { path = "crates/proto" }
+acre-server = { path = "crates/server" }
+anyhow = "1"
+bytes = "1"
+parking_lot = "0.13"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+postcard = { version = "1", features = ["use-std"] }
+libloading = "0.9"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 2
+[profile.release]
+lto = "thin"
+strip = true

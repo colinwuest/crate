@@ -1,0 +1,33 @@
+use acre_server::{Config, Identity, Server};
+use anyhow::{Context, Result};
+use std::path::PathBuf;
+
+/// usage: crate-server [folder holding server.toml and the server's identity]
+#[tokio::main]
+async fn main() -> Result<()> {
+    let dir = std::env::args_os().nth(1).map_or_else(|| PathBuf::from("."), PathBuf::from);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let path = dir.join("server.toml");
+    let config = if path.exists() {
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("in {}", path.display()))?
+    } else {
+        let config = Config::default();
+        std::fs::write(&path, toml::to_string_pretty(&config)?)
+            .with_context(|| format!("writing {}", path.display()))?;
+        println!("Wrote a starter configuration to {}", path.display());
+        config
+    };
+    if config.password.is_empty() {
+        println!("Warning: no password set; anyone who finds this server can join.");
+    }
+    let server = Server::bind(config, &Identity::load_or_create(&dir)?)?;
+    println!("Listening on UDP {}", server.local_addr()?);
+    server
+        .serve(async {
+            let _ = tokio::signal::ctrl_c().await;
+            println!("Shutting down");
+        })
+        .await;
+    Ok(())
+}

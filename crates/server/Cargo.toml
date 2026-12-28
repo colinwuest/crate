@@ -1,0 +1,23 @@
+[package]
+name = "acre-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "crate-server"
+path = "src/main.rs"
+
+[dependencies]
+acre-proto = { workspace = true }
+anyhow = { workspace = true }
+bytes = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+tokio = { workspace = true }
+quinn = { workspace = true }
+rustls = { workspace = true }
+rcgen = { workspace = true }

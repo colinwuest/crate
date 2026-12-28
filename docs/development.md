@@ -1,0 +1,90 @@
+# Development
+
+## Building
+
+You need Rust ([rustup](https://rustup.rs)). On Windows, rustup also offers to install the
+Visual Studio Build Tools, which are needed too.
+
+    cargo build --release
+
+The programs are then in `target/release`: `crate-voice.exe`, `crate-test.exe` and
+`crate-server.exe`.
+
+The server also builds on Linux:
+
+    cargo build --release -p acre-server
+
+## Tests
+
+    cargo test
+
+| What | Where |
+| --- | --- |
+| Message parsing, sound upload, channel choice, engine behaviour, version recognition | `crates/core` |
+| Encoding, compatibility with earlier versions, quality grades | `crates/proto` |
+| Configuration, rate limits | `crates/server` |
+| Jitter buffer, levelling, resampling, statistics, settings, flags | `crates/client` |
+| Real server and clients with an imitation game: positions, radios, reconnecting, a lossy line, the test voice | `crates/client/tests` (Windows) |
+
+The end-to-end tests run in real time and take about 20 seconds. Two of them can do more:
+
+- **Automatic volume** needs a recording of speech, and passes without testing anything
+  if there is none. Windows can make one:
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tools/speech.ps1 $PWD\speech.wav
+  $env:ACRE_SPEECH_WAV = "$PWD\speech.wav"
+  cargo test
+  ```
+
+- **The session** can go through ACRE2's real game extension instead of an imitation. Set
+  `ACRE_ARMA_DLL` to the path of `ACRE2Arma_x64.dll`. Close CRATE and TeamSpeak first.
+
+  ```powershell
+  $env:ACRE_ARMA_DLL = "C:\path\to\@acre2\ACRE2Arma_x64.dll"
+  cargo test -p acre-client --test end_to_end a_session
+  ```
+
+## Comparing with the original plugin
+
+`acre-oracle` loads the original TeamSpeak plugin, pretends to be TeamSpeak and the game,
+gives it and CRATE's engine the same input, and compares messages and sound. It covers
+voices around the listener, radios at different signal strengths, loudspeakers, foreign
+languages, sounds and more.
+
+    cargo run --release -p acre-oracle -- path\to\acre2_win64.dll 2
+
+Use a copy of `acre2_win64.dll` from the mod's `plugin` folder. The second value is the
+number of output channels: 2, 6 or 8. It recognises 2.9 and later versions by itself.
+
+**Run this after any change to `crates/core`.** The original's DLLs are not part of this
+repository; take them from [ACRE2's releases](https://github.com/IDI-Systems/acre2/releases).
+
+## Trying the window without a group
+
+    cargo run --release -p acre-client --example crowd -- 127.0.0.1:9990 password 60
+
+fills a server with imitation players for 60 seconds. The pictures in this documentation
+were made with it.
+
+## Continuous integration
+
+| Workflow | When | |
+| --- | --- | --- |
+| [CI](../.github/workflows/ci.yml) | Every push and pull request | Formatting, Clippy without warnings, all tests on Windows including automatic volume, a release build, and tests of the server on Linux |
+| [Compare with ACRE2](../.github/workflows/compare.yml) | Changes to the engine, and by hand | Downloads both supported releases of ACRE2, runs the comparison for 2, 6 and 8 speakers, and a session through each real game extension |
+
+Before opening a pull request:
+
+    cargo fmt --all
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test
+
+## Passing on programs
+
+The GPLv3 asks you to offer the source along with the programs. The libraries inside ask
+for their licence texts to be included. This collects them:
+
+    python tools/third-party.py x86_64-pc-windows-msvc THIRD-PARTY.txt
+
+Contributions are accepted under the GPLv3, like the rest.

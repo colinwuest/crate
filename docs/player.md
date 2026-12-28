@@ -1,0 +1,85 @@
+# Player guide
+
+## Installing
+
+1. Close TeamSpeak, or disable the ACRE2 plugin in it. Only one program can hold the
+   connection to Arma.
+2. Put `crate-voice.exe` in a folder of your choice and start it.
+3. Enter a name, the server's address and its password, and press **Connect**.
+
+   <img src="images/connect.png" width="360" alt="Fields for name, server and password, with a Connect button">
+
+4. Open **Settings**. Pick your microphone, speakers and a push-to-talk key, or choose
+   voice activation.
+5. Add `-skipAcrePluginCopy` to Arma's launch parameters. Otherwise the mod tries to copy
+   its plugin into TeamSpeak at every start, and complains if TeamSpeak is not installed.
+6. Start Arma with ACRE2 as usual and join a **multiplayer** mission. The window then says
+   "Arma connected" and shows the version of ACRE2.
+
+The push-to-talk key in CRATE is for direct speech. Radio keys stay where they are, in
+Arma's controls.
+
+## The window
+
+<img src="images/in-game.png" width="400" alt="The main window during a mission">
+
+- Below the server's name: time connected, ping and packet loss. Point at it for details.
+- **Channels:** double-click one to join it.
+- **People:** the dot turns green while someone talks. Right-click a name to change how
+  loud that person is for you.
+- **Flag:** the country set in that person's Windows. It is not worked out from the
+  internet address. Choose another, or none, in Settings.
+- **Signal bars:** that person's own packet loss over the last half minute, or up to five
+  minutes for people who say little. Point at them for the numbers.
+
+  | Bars | Lost of what they hear (in) | Lost of what they send (out) |
+  | --- | --- | --- |
+  | Green | below 1% | and below 0.1% |
+  | Yellow | below 5% | and below 0.5% |
+  | Red | 5% or more | or 0.5% or more |
+
+## Settings
+
+<img src="images/settings.png" width="400" alt="The settings page">
+
+| Setting | |
+| --- | --- |
+| Microphone, Speakers | "Windows default" follows Windows when you change devices |
+| Voice volume | How loud everything is for you |
+| Mic volume | "Automatic" brings your voice to the same loudness as everyone else's before it is sent. It takes about a second of speech to settle. Without it you get a slider |
+| Noise | Removes background noise such as fans and keyboards |
+| Activation | Push to talk, or voice activation with adjustable sensitivity |
+| Mute mic key, Mute sound key | Work while Arma is in front |
+| Flag | What others see next to your name |
+| In game | Move to the mission's channel when Arma connects, and back when it ends |
+
+ACRE2's own options in Arma for global and premix volume apply too. Its option for
+switching channels has no effect; the setting here decides.
+
+Settings are kept in `%APPDATA%\crate-voice\config.toml`. **The server password is stored
+there as plain text.**
+
+## If something does not work
+
+**It keeps saying "Waiting for Arma".**
+ACRE2 only contacts a voice program in multiplayer. In singleplayer and in the editor's
+normal preview there is no connection, and there are no radio clicks. To test alone, use
+*Play in Multiplayer* in the editor.
+
+**"Another program already holds the connection to Arma."**
+TeamSpeak with the ACRE2 plugin, or a second copy of CRATE, is running. Close it.
+
+**The push-to-talk key does nothing while Arma is in front.**
+Arma is probably running as administrator. Run CRATE as administrator too.
+
+**ACRE shows "Mismatched TeamSpeak plugin or mod versions".**
+Either your mod differs from the game server's, which was always a problem, or you use a
+version of ACRE2 that CRATE does not [support](../README.md#supported-versions-of-acre2).
+
+**I hear people in the lobby but not in the mission.**
+They must be in the same channel, have their Arma connected (their name says "in game"),
+and be within earshot or on your radio channel.
+
+**"This server's identity is not the one remembered from before."**
+Ask whoever runs the server whether it was reinstalled. If so, press *Trust the new
+identity*. If not, somebody may be impersonating it.

@@ -1,0 +1,6 @@
+target/
+dist/
+
+# A server's configuration and identity, should it be run from here
+server.toml
+*.der

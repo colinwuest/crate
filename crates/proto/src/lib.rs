@@ -1,0 +1,259 @@
+//! What the voice client and server say to each other over QUIC.
+//!
+//! One bidirectional stream carries length-prefixed control messages in order;
+//! voice travels in unreliable datagrams.
+
+use anyhow::{bail, Context, Result};
+use bytes::{BufMut, Bytes, BytesMut};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+pub const VERSION: u16 = 1;
+/// This and the next are never shown; the program's former name stays in them so that
+/// earlier clients and servers, and existing server identities, keep working.
+pub const ALPN: &[u8] = b"acre-voice";
+/// Name in the self-signed certificate; clients pin the certificate instead.
+pub const TLS_NAME: &str = "acre-voice";
+pub const DEFAULT_PORT: u16 = 9990;
+pub const MAX_MESSAGE: usize = 256 * 1024;
+pub const MAX_NAME: usize = 40;
+pub const MAX_PLUGIN_TEXT: usize = 1024;
+/// The one refusal worth waiting out.
+pub const FULL: &str = "The server is full.";
+/// Largest Opus payload accepted in one voice packet.
+pub const MAX_OPUS: usize = 1000;
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Status {
+    pub microphone_muted: bool,
+    pub sound_muted: bool,
+    pub in_game: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Channel {
+    pub id: u16,
+    pub name: String,
+    pub locked: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct User {
+    pub id: u16,
+    pub name: String,
+    pub channel: u16,
+    pub status: Status,
+}
+
+/// ISO 3166 code of a country, in capitals.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Country([u8; 2]);
+
+impl Country {
+    pub fn new(code: &str) -> Option<Self> {
+        let code: [u8; 2] = code.as_bytes().try_into().ok()?;
+        Some(Self(code)).filter(Self::is_valid)
+    }
+
+    /// Anything may arrive over the network.
+    pub fn is_valid(&self) -> bool {
+        self.0.iter().all(u8::is_ascii_uppercase)
+    }
+}
+
+/// How well someone's connection does, as they measure it themselves.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Quality {
+    pub ping_ms: u16,
+    /// Hundredths of a percent of what they send that gets lost.
+    pub loss_out: u16,
+    /// The same for the voices sent to them; `None` if nobody talked lately.
+    pub loss_in: Option<u16>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Grade {
+    Good,
+    Fair,
+    Poor,
+}
+
+impl Quality {
+    pub fn grade(&self) -> Grade {
+        let (out, inward) = (self.loss_out, self.loss_in.unwrap_or(0));
+        if out >= 50 || inward >= 500 {
+            Grade::Poor
+        } else if out >= 10 || inward >= 100 {
+            Grade::Fair
+        } else {
+            Grade::Good
+        }
+    }
+}
+
+/// What newer clients know about somebody beyond [`User`].
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Person {
+    pub id: u16,
+    pub country: Option<Country>,
+    pub quality: Option<Quality>,
+}
+
+/// Follows the first message in each direction, where versions from before
+/// [`Person`] ignore it. Whoever does not send it must not be sent what is newer.
+pub const EXTRAS: u8 = 1;
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub enum ToServer {
+    Hello {
+        version: u16,
+        name: String,
+        password: String,
+    },
+    Join {
+        channel: u16,
+        password: String,
+    },
+    Status(Status),
+    /// ACRE's own message to everyone else in the channel.
+    Plugin(String),
+    // Only if the server knows EXTRAS:
+    Country(Option<Country>),
+    Quality(Quality),
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub enum ToClient {
+    Refused(String),
+    Welcome { id: u16, server: String, channels: Vec<Channel>, users: Vec<User> },
+    Joined(User),
+    Left(u16),
+    Moved { id: u16, channel: u16 },
+    Status { id: u16, status: Status },
+    Plugin { from: u16, text: String },
+    Notice(String),
+    // Only if the client knows EXTRAS:
+    People(Vec<Person>),
+}
+
+pub fn encode<T: Serialize>(message: &T) -> Bytes {
+    frame(postcard::to_stdvec(message).expect("messages always serialise"))
+}
+
+/// For the first message: adds that we know [`EXTRAS`].
+pub fn encode_greeting<T: Serialize>(message: &T) -> Bytes {
+    let mut body = postcard::to_stdvec(message).expect("messages always serialise");
+    body.push(EXTRAS);
+    frame(body)
+}
+
+fn frame(body: Vec<u8>) -> Bytes {
+    let mut out = BytesMut::with_capacity(body.len() + 4);
+    out.put_u32_le(body.len() as u32);
+    out.put_slice(&body);
+    out.freeze()
+}
+
+/// Reads one message; `Ok(None)` when the peer closed the stream cleanly.
+pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream) -> Result<Option<T>> {
+    Ok(receive_greeting(stream).await?.map(|(message, _)| message))
+}
+
+/// Also tells whether the other side knows [`EXTRAS`].
+pub async fn receive_greeting<T: DeserializeOwned>(stream: &mut quinn::RecvStream) -> Result<Option<(T, bool)>> {
+    let mut head = [0u8; 4];
+    match stream.read_exact(&mut head).await {
+        Ok(()) => {}
+        Err(quinn::ReadExactError::FinishedEarly(0)) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    }
+    let len = u32::from_le_bytes(head) as usize;
+    if len > MAX_MESSAGE {
+        bail!("oversized message ({len} bytes)");
+    }
+    let mut body = vec![0u8; len];
+    stream.read_exact(&mut body).await?;
+    let (message, rest) = postcard::take_from_bytes(&body).context("malformed message")?;
+    Ok(Some((message, rest.first().is_some_and(|v| *v >= EXTRAS))))
+}
+
+/// One 20 ms voice packet.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Voice {
+    pub sequence: u16,
+    /// Last packet before the speaker goes quiet.
+    pub last: bool,
+    pub opus: Bytes,
+}
+
+impl Voice {
+    pub fn to_server(&self) -> Bytes {
+        let mut b = BytesMut::with_capacity(3 + self.opus.len());
+        b.put_u16_le(self.sequence);
+        b.put_u8(self.last as u8);
+        b.put_slice(&self.opus);
+        b.freeze()
+    }
+
+    /// Server side: checks a packet and labels it with its verified sender.
+    pub fn relay(from: u16, packet: &[u8]) -> Option<Bytes> {
+        if !(3..=3 + MAX_OPUS).contains(&packet.len()) {
+            return None;
+        }
+        let mut b = BytesMut::with_capacity(2 + packet.len());
+        b.put_u16_le(from);
+        b.put_slice(packet);
+        Some(b.freeze())
+    }
+
+    pub fn from_server(packet: Bytes) -> Option<(u16, Self)> {
+        if packet.len() < 5 {
+            return None;
+        }
+        let u16_at = |i: usize| u16::from_le_bytes([packet[i], packet[i + 1]]);
+        Some((u16_at(0), Self { sequence: u16_at(2), last: packet[4] & 1 != 0, opus: packet.slice(5..) }))
+    }
+}
+
+/// Makes a user-supplied name fit for display.
+pub fn tidy_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
+    name.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn earlier_versions_can_read_greetings() {
+        let hello = ToServer::Hello { version: VERSION, name: "a".into(), password: "b".into() };
+        assert_eq!(postcard::from_bytes::<ToServer>(&encode_greeting(&hello)[4..]).unwrap(), hello);
+    }
+
+    #[test]
+    fn grades() {
+        let grade = |inward: f32, out: f32| {
+            Quality {
+                ping_ms: 20,
+                loss_out: (out * 100.0).round() as u16,
+                loss_in: Some((inward * 100.0).round() as u16),
+            }
+            .grade()
+        };
+        assert_eq!((grade(0.0, 0.0), grade(0.9, 0.05)), (Grade::Good, Grade::Good));
+        assert_eq!((grade(1.0, 0.0), grade(4.9, 0.4), grade(0.0, 0.1)), (Grade::Fair, Grade::Fair, Grade::Fair));
+        assert_eq!((grade(5.0, 0.0), grade(0.0, 0.5), grade(30.0, 9.0)), (Grade::Poor, Grade::Poor, Grade::Poor));
+        assert_eq!(Quality { ping_ms: 900, loss_out: 0, loss_in: None }.grade(), Grade::Good);
+        assert_eq!((Country::new("de"), Country::new("DEU"), Country::new("001")), (None, None, None));
+    }
+
+    #[test]
+    fn voice_round_trip() {
+        let v = Voice { sequence: 65_535, last: true, opus: Bytes::from_static(b"opus") };
+        let relayed = Voice::relay(300, &v.to_server()).unwrap();
+        assert_eq!(Voice::from_server(relayed), Some((300, v)));
+        assert_eq!(Voice::relay(1, &[0; 2]), None);
+        assert_eq!(Voice::relay(1, &[0; 4 + MAX_OPUS]), None);
+        assert_eq!(Voice::from_server(Bytes::from_static(&[1, 2, 3, 4])), None);
+    }
+}
