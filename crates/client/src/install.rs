@@ -77,7 +77,8 @@ pub fn is_setup(program: &Path) -> bool {
 /// Installs or repairs. `source` is the program to install.
 pub fn install(places: &Places, source: &Path) -> Result<()> {
     let program = places.program();
-    let first = !program.exists();
+    // Being listed comes last, so an attempt that was interrupted does not count.
+    let first = !program.exists() || CURRENT_USER.open(&places.registry).is_err();
     std::fs::create_dir_all(&places.folder).with_context(|| format!("creating {}", places.folder.display()))?;
     if !same(source, &program) {
         close_running(&program);
@@ -310,6 +311,11 @@ mod tests {
         assert!(running.try_wait().unwrap().is_none());
         running.kill().unwrap();
         running.wait().unwrap();
+
+        // The first attempt was interrupted.
+        CURRENT_USER.remove_tree(&places.registry).unwrap();
+        install(&places, &source).unwrap();
+        assert!(places.shortcuts().iter().all(|(p, ..)| p.exists()));
 
         // An update leaves the registry to the new program.
         CURRENT_USER.create(&places.registry).unwrap().set_string("DisplayVersion", "0.0.1").unwrap();

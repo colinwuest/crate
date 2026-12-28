@@ -20,6 +20,7 @@
 - Made for 120 players: the server needs up to seven times less processor time, everybody
   gets back in at once after a restart, and voices no longer get delayed or dropped for
   people with a bad connection when many talk.
+- Installing again after an interrupted attempt creates the shortcut on the desktop, too.
 - The server says goodbye to everyone when a service manager stops it, too.
 - For developers: tests now run 96 % of the code, up from 66 %.
 
