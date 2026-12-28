@@ -19,7 +19,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{mpsc, oneshot};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
@@ -332,17 +332,12 @@ impl Server {
     }
 
     async fn accept(&self) {
-        let waiting = Arc::new(Semaphore::new(256));
         while let Some(incoming) = self.endpoint.accept().await {
             if !incoming.remote_address_validated() {
                 // Makes the caller prove it owns its address before we spend effort.
                 let _ = incoming.retry();
                 continue;
             }
-            let Ok(permit) = waiting.clone().try_acquire_owned() else {
-                incoming.refuse();
-                continue;
-            };
             let address = incoming.remote_address();
             let Some(visit) = Visit::begin(&self.shared, address.ip()) else {
                 incoming.refuse();
@@ -350,7 +345,7 @@ impl Server {
             };
             let shared = self.shared.clone();
             tokio::spawn(async move {
-                if let Err(e) = session(shared.clone(), incoming, (permit, visit)).await {
+                if let Err(e) = session(shared.clone(), incoming, visit).await {
                     // Somebody knocking all day must not fill the disk either.
                     if shared.doorman.lock().log.take(1.0) {
                         println!("{address}: {e:#}");
@@ -398,6 +393,10 @@ fn same_password(a: &str, b: &str) -> bool {
 /// proven that it receives what we send there.
 struct Doorman {
     visitors: HashMap<IpAddr, Visitor>,
+    /// Everybody who has not been let in yet, in the order they came. Whoever is dropped
+    /// from here has to leave.
+    waiting: BTreeMap<u64, oneshot::Sender<()>>,
+    arrivals: u64,
     log: Allowance,
 }
 
@@ -412,19 +411,16 @@ struct Visitor {
 
 impl Default for Doorman {
     fn default() -> Self {
-        Self { visitors: HashMap::new(), log: Allowance::new(5.0, 100.0) }
+        Self { visitors: HashMap::new(), waiting: BTreeMap::new(), arrivals: 0, log: Allowance::new(5.0, 100.0) }
     }
 }
 
 impl Doorman {
     const GREETING: usize = 10;
+    const WAITING: usize = 512;
 
     fn visitor(&mut self, address: IpAddr) -> &mut Visitor {
-        // Whoever has one IPv6 address normally has 2^64 of them.
-        let address = match address.to_canonical() {
-            IpAddr::V6(a) => Ipv6Addr::from_bits(a.to_bits() >> 64 << 64).into(),
-            v4 => v4,
-        };
+        let address = origin(address);
         if self.visitors.len() >= 1000 {
             self.visitors
                 .retain(|_, v| v.greeting > 0 || !v.logins.is_full() || !v.channels.is_full() || !v.admins.is_full());
@@ -440,10 +436,31 @@ impl Doorman {
     }
 }
 
+/// Whoever has one IPv6 address normally has 2^64 of them.
+fn origin(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(a) => Ipv6Addr::from_bits(a.to_bits() >> 64 << 64).into(),
+        v4 => v4,
+    }
+}
+
+/// Nobody can take all the seats alone. Except from the server's own computer: that may be
+/// a tunnel through which everybody comes.
+fn seat_for(address: IpAddr, others: impl Iterator<Item = IpAddr>, seats: usize) -> Result<(), String> {
+    let address = origin(address);
+    if !address.is_loopback() && others.filter(|o| origin(*o) == address).count() >= (seats / 2).max(8) {
+        return Err("Too many people from your address are here already.".into());
+    }
+    Ok(())
+}
+
 /// Counts a connection until it has been let in or turned away.
 struct Visit {
     shared: Arc<Shared>,
     address: IpAddr,
+    number: u64,
+    /// Ends when they have to make room.
+    displaced: oneshot::Receiver<()>,
 }
 
 impl Visit {
@@ -454,13 +471,22 @@ impl Visit {
             return None;
         }
         visitor.greeting += 1;
-        Some(Self { shared: shared.clone(), address })
+        // An honest client is through in a moment. Who waits longest is not one.
+        if doorman.waiting.len() >= Doorman::WAITING {
+            doorman.waiting.pop_first();
+        }
+        doorman.arrivals += 1;
+        let (number, (stay, displaced)) = (doorman.arrivals, oneshot::channel());
+        doorman.waiting.insert(number, stay);
+        Some(Self { shared: shared.clone(), address, number, displaced })
     }
 }
 
 impl Drop for Visit {
     fn drop(&mut self) {
-        self.shared.doorman.lock().visitor(self.address).greeting -= 1;
+        let mut doorman = self.shared.doorman.lock();
+        doorman.visitor(self.address).greeting -= 1;
+        doorman.waiting.remove(&self.number);
     }
 }
 
@@ -503,11 +529,33 @@ impl Allowance {
     }
 }
 
-async fn session(
-    shared: Arc<Shared>,
-    incoming: quinn::Incoming,
-    waiting: (tokio::sync::OwnedSemaphorePermit, Visit),
-) -> Result<()> {
+/// Somebody who has been let in.
+struct Guest {
+    id: u16,
+    name: String,
+    connection: Connection,
+    outbox: mpsc::Receiver<Bytes>,
+    send: SendStream,
+    receive: quinn::RecvStream,
+}
+
+const WRONG: &str = "Wrong server password.";
+
+/// Judges and counts in one step, or guesses at the same moment would get around the limit.
+fn login_problem(shared: &Shared, address: IpAddr, password: &str) -> Option<&'static str> {
+    let mut doorman = shared.doorman.lock();
+    let tries = &mut doorman.visitor(address).logins;
+    if tries.is_empty() {
+        return Some("Too many wrong passwords from your address. Wait a minute.");
+    }
+    if same_password(password, &shared.config.password) {
+        return None;
+    }
+    tries.take(1.0);
+    Some(WRONG)
+}
+
+async fn enter(shared: &Shared, incoming: quinn::Incoming) -> Result<Guest> {
     let address = incoming.remote_address();
     let greeting = async {
         let connection = incoming.accept()?.await?;
@@ -516,8 +564,7 @@ async fn session(
         anyhow::Ok((connection, send, incoming, hello))
     };
     let greeting = tokio::time::timeout(Duration::from_secs(10), greeting).await.context("no greeting")??;
-    let (connection, mut send, mut receive_stream, hello) = greeting;
-    let locked_out = shared.doorman.lock().visitor(address.ip()).logins.is_empty();
+    let (connection, mut send, receive, hello) = greeting;
     let refusal = match &hello {
         Some(ToServer::Hello { version, .. }) if *version < VERSION => {
             Some("Your CRATE is too old for this server. Please update it.".to_owned())
@@ -525,27 +572,24 @@ async fn session(
         Some(ToServer::Hello { version, .. }) if *version > VERSION => {
             Some("This server is too old for your CRATE. Whoever runs it has to update it.".to_owned())
         }
-        Some(ToServer::Hello { .. }) if locked_out => {
-            Some("Too many wrong passwords from your address. Wait a minute.".to_owned())
+        Some(ToServer::Hello { password, name, machines, .. }) => {
+            let problem = login_problem(shared, address.ip(), password);
+            if problem == Some(WRONG) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            let problem = problem.or(tidy_name(name).is_empty().then_some("Please choose a name."));
+            let nowhere = !(1..=8).contains(&machines.len());
+            problem.or(nowhere.then_some("Your client does not say which PC it runs on.")).map(str::to_owned)
         }
-        Some(ToServer::Hello { password, .. }) if !same_password(password, &shared.config.password) => {
-            shared.doorman.lock().visitor(address.ip()).logins.take(1.0);
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            Some("Wrong server password.".to_owned())
-        }
-        Some(ToServer::Hello { name, .. }) if tidy_name(name).is_empty() => Some("Please choose a name.".to_owned()),
-        Some(ToServer::Hello { machines, .. }) if !(1..=8).contains(&machines.len()) => {
-            Some("Your client does not say which PC it runs on.".to_owned())
-        }
-        Some(ToServer::Hello { .. }) => None,
         _ => bail!("no greeting"),
     };
     let Some(ToServer::Hello { name, machines, .. }) = hello else { unreachable!() };
+    let name = tidy_name(&name);
 
     let (control, outbox) = mpsc::channel::<Bytes>(1024);
     let admitted = match refusal {
         Some(r) => Err(r),
-        None => admit(&shared, &connection, control, tidy_name(&name), machines),
+        None => admit(shared, &connection, control, name.clone(), machines),
     };
     let id = match admitted {
         Ok(id) => id,
@@ -557,14 +601,24 @@ async fn session(
             bail!("refused: {reason}");
         }
     };
-    drop(waiting);
+    println!("{address}: {name:?} joined as #{id}");
+    Ok(Guest { id, name, connection, outbox, send, receive })
+}
+
+async fn session(shared: Arc<Shared>, incoming: quinn::Incoming, mut visit: Visit) -> Result<()> {
+    let address = incoming.remote_address();
+    let guest = tokio::select! {
+        guest = enter(&shared, incoming) => guest?,
+        _ = &mut visit.displaced => bail!("made room for others"),
+    };
+    drop(visit);
+    let Guest { id, name, connection, outbox, mut send, mut receive } = guest;
     let _seat = Seat { shared: &shared, id };
-    println!("{}: {name:?} joined as #{id}", connection.remote_address());
 
     let reader = async {
         // Most of it goes to everyone else, so this is multiplied.
         let mut allowance = Allowance::new(30.0, 300.0);
-        while let Some(message) = receive::<ToServer>(&mut receive_stream, MAX_REQUEST).await? {
+        while let Some(message) = acre_proto::receive::<ToServer>(&mut receive, MAX_REQUEST).await? {
             if !allowance.take(1.0) {
                 bail!("flooding");
             }
@@ -645,6 +699,8 @@ fn admit(
     if peers.len() >= shared.config.max_users.min(60_000) {
         return Err(FULL.into());
     }
+    let others = peers.values().map(|p| p.connection.remote_address().ip());
+    seat_for(connection.remote_address().ip(), others, shared.config.max_users)?;
     *last_id = next_id(*last_id, |id| peers.contains_key(&id));
     let id = *last_id;
     let taken = |n: &str| peers.values().any(|p| p.user.name == n);
@@ -879,6 +935,19 @@ mod tests {
     fn starter_configuration_round_trips() {
         let text = toml::to_string_pretty(&Config::default()).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap().channels.len(), 2);
+    }
+
+    #[test]
+    fn one_address_gets_half_the_seats() {
+        let full = |address: &str, neighbour: &str, there: usize| {
+            let neighbours = std::iter::repeat_n(neighbour.parse().unwrap(), there);
+            seat_for(address.parse().unwrap(), neighbours, 128).is_err()
+        };
+        assert!(!full("192.0.2.1", "192.0.2.1", 63) && full("192.0.2.1", "192.0.2.1", 64));
+        assert!(!full("192.0.2.1", "192.0.2.2", 127));
+        assert!(full("2001:db8::1", "2001:db8::2", 64) && !full("2001:db8::1", "2001:db8:0:1::1", 64));
+        assert!(!full("127.0.0.1", "127.0.0.1", 127) && !full("::ffff:127.0.0.1", "127.0.0.1", 127));
+        assert!(seat_for([192, 0, 2, 1].into(), std::iter::repeat_n([192, 0, 2, 1].into(), 7), 2).is_ok());
     }
 
     #[test]

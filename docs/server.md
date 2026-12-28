@@ -175,7 +175,9 @@ yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
   for each further try. The administrator password has its own five; channel passwords allow
   20 at first. People behind the same router
   share an address.
-- **Flooding:** an address can have ten connections waiting to get in. Whoever is in and
+- **Flooding:** an address can have ten connections waiting to get in, and half of the
+  `max_users` seats (if everybody comes through one address, such as a relay, double
+  `max_users`). With a crowd at the door, those who have waited longest have to leave. Whoever is in and
   sends far too much is disconnected, and excess voice is dropped.
 - **Pretending to be someone else:** the server says who sent what, so nobody can speak or
   act as another. Invisible characters are removed from names. Names are not accounts,

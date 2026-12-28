@@ -43,6 +43,9 @@ async fn starts_serves_and_says_goodbye() {
     assert!(lines.next().unwrap().starts_with("CRATE server "));
     let address = lines.next().unwrap().strip_prefix("Listening on UDP ").unwrap().parse().unwrap();
     let ann = Dummy::join(&endpoint().unwrap(), address, "Ann", "").await.unwrap();
+    // Found by attacking: the output, normally a file, got names of any length.
+    let _long = Dummy::join(&endpoint().unwrap(), address, &"x".repeat(3000), "").await.unwrap();
+    assert!(lines.by_ref().take(2).all(|l| l.contains("joined") && l.len() < 100));
     stop(&child);
     let reason = tokio::time::timeout(Duration::from_secs(5), ann.connection.closed()).await.unwrap();
     assert!(format!("{reason:?}").contains("server stopped"), "{reason:?}");

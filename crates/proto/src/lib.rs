@@ -331,10 +331,10 @@ pub fn tidy_name(name: &str) -> String {
 
 /// The same for any other short text.
 pub fn tidy(name: &str, most: usize) -> String {
+    let seen: String = name.chars().filter(|c| c.is_whitespace() || !c.is_control() && !is_invisible(*c)).collect();
     // Other kinds of space, and several in a row, look like one.
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name: String = name.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(most).collect();
-    name.trim().to_owned()
+    let name: String = seen.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(most).collect();
+    name.trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -382,6 +382,8 @@ mod tests {
             assert_eq!(tidy_name(trick), "Bob", "{trick:?}");
         }
         assert_eq!(tidy_name("\u{200b}\u{2800} \n"), "");
+        // Found by fuzzing: something invisible between two spaces kept both.
+        assert_eq!(tidy_name("Zoë \u{200b} O'Neill"), "Zoë O'Neill");
         assert_eq!(tidy_name(&"x".repeat(1000)).len(), MAX_NAME);
     }
 

@@ -11,6 +11,8 @@ const TARGET: usize = 3;
 /// Beyond this the backlog is skipped, or delay would only ever grow.
 const LIMIT: usize = 10;
 const CONCEAL: u32 = 4;
+/// A longer gap in the numbers is not loss: the talker's microphone was reopened.
+const PLAUSIBLE: i64 = 50;
 
 pub struct Stream {
     decoder: Decoder,
@@ -42,6 +44,11 @@ impl Stream {
     }
 
     pub fn push(&mut self, packet: Voice) {
+        // Nothing is that late: they count anew, for instance after changing their microphone.
+        if self.newest.is_some_and(|n| (packet.sequence.wrapping_sub(n as u16) as i16) < -PLAUSIBLE as i16) {
+            self.packets.clear();
+            (self.newest, self.next, self.playing) = (None, i64::MIN, false);
+        }
         // Sequence numbers wrap; place this one near the newest seen.
         let at = match self.newest {
             None => packet.sequence as i64,
@@ -65,8 +72,6 @@ impl Stream {
 
     /// Keeps the score by sequence number, as opposed to by what was audible.
     fn count(&mut self, at: i64) {
-        // A longer gap is not loss: the talker's microphone was reopened.
-        const PLAUSIBLE: i64 = 50;
         self.received += 1;
         match self.newest.map(|n| at - n) {
             Some(ahead @ 1..=PLAUSIBLE) => self.lost += ahead - 1,
@@ -140,6 +145,19 @@ mod tests {
     use super::*;
     use crate::codec::{Encoder, PACKET};
     use bytes::Bytes;
+
+    /// Found by fuzzing: they stayed silent until they had caught up, for minutes.
+    #[test]
+    fn whoever_counts_anew_is_heard() {
+        for start in [0, 100, 40_000, 65_000] {
+            let mut s = Stream::new().unwrap();
+            packets(10, 200).into_iter().for_each(|p| s.push(p));
+            while s.pull().is_some() {}
+            packets(10, start).into_iter().for_each(|p| s.push(p));
+            assert!((0..20).all(|_| s.pull().is_some()), "from {start}");
+            assert_eq!(s.score(), (20, 0));
+        }
+    }
 
     fn packets(n: usize, start: u16) -> Vec<Voice> {
         let mut e = Encoder::new().unwrap();

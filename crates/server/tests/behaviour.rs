@@ -124,11 +124,13 @@ async fn refusals() {
 async fn passwords_cannot_be_guessed() {
     let server = start(config());
     let _ann = join(server, "Ann").await;
-    // All at once, or each would cost a second.
-    let guesses = ["a", "b", "sesam", "sesame1", ""].map(|g| tokio::spawn(refusal(server, "Eve", g)));
-    for guess in guesses {
-        assert_eq!(guess.await.unwrap(), "refused: Wrong server password.");
+    // All at once, or each would cost a second. That must not get more than five through.
+    let guesses = ["a", "b", "sesam", "sesame1", "", "c", "d", "e", "f"];
+    let mut judged = 0;
+    for guess in guesses.map(|g| tokio::spawn(refusal(server, "Eve", g))) {
+        judged += usize::from(guess.await.unwrap() == "refused: Wrong server password.");
     }
+    assert_eq!(judged, 5);
     // The right one no longer helps, for a while.
     assert!(refusal(server, "Eve", "sesame").await.contains("Too many"));
 }
@@ -176,27 +178,6 @@ async fn silent_callers_do_not_block_the_door() {
 }
 
 /// From many addresses, as one alone may only have a few connections open.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_crowd_at_the_door_is_turned_away_until_it_leaves() {
-    let server = start(config());
-    let mut silent = Vec::new();
-    let mut refused = 0;
-    for visitor in 1..=30 {
-        let from = endpoint_at([127, 0, 0, visitor].into()).unwrap();
-        for _ in 0..10 {
-            match from.connect(server, TLS_NAME).unwrap().await {
-                Ok(c) => silent.push(c),
-                Err(_) => refused += 1,
-            }
-        }
-    }
-    assert_eq!((silent.len(), refused), (256, 44));
-    silent.clear();
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    join(server, "Ann").await;
-}
-
-/// What it does not take has to be kept for it, and that has an end.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_never_listens_is_dropped() {
     let server = start(config());
@@ -576,4 +557,30 @@ async fn kicks_and_bans() {
     std::fs::remove_dir_all(&folder).unwrap();
     ann.say(&ToServer::Order(Order::Ban { id: own.id + 1, reason: String::new() })).await.unwrap();
     assert!(told(&mut ann).await.contains("could not save"));
+}
+
+/// Found by attacking: 26 addresses that said nothing kept everybody else out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crowd_at_the_door_makes_room() {
+    let server = start(config());
+    let mut crowd = Vec::new();
+    for address in 1..=60 {
+        let from = endpoint_at([127, 0, 4, address].into()).unwrap();
+        for _ in 0..9 {
+            let connecting = from.connect(server, TLS_NAME).unwrap();
+            crowd.push(tokio::spawn(connecting));
+        }
+    }
+    let mut silent = Vec::new();
+    for c in crowd {
+        silent.extend(c.await.unwrap());
+    }
+    let begin = Instant::now();
+    join(server, "Ann").await;
+    assert!(begin.elapsed() < Duration::from_secs(3), "{:?}", begin.elapsed());
+    let gone = silent.iter().filter(|c| c.close_reason().is_some()).count();
+    assert!((1..200).contains(&gone), "only those who came first have to leave, not {gone}");
+    silent.clear();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    join(server, "Bob").await;
 }

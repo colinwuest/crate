@@ -13,6 +13,10 @@ mission, or at once with `crate-server --update` and a restart.
   server learns.
 - Channels can be inside others, with `inside = "Training"`.
 - Channels can have symbols, with `symbol = "🚁"`.
+- Security, after a round of attacks and fuzzing: many silent connections can no longer keep
+  others from getting in, one address can take only half the seats, and long names no longer
+  fill the server's output.
+- After changing the microphone, some people could stay inaudible to others for minutes.
 - While reconnecting, the Cancel button stays where it is.
 
 ## 0.1.3
