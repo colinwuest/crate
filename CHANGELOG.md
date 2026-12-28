@@ -1,5 +1,10 @@
 # Changes
 
+## Next
+
+- A new logo: a crate under a parachute that is also radio waves.
+- If nobody answers at an address, it says so.
+
 ## 0.1.2
 
 - The server's name is now in the window's title, and the connection details are at the very

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- A crate under a parachute that is also radio waves. Sizes below 40 use logo-small.svg. -->
+  <circle cx="128" cy="128" r="126" fill="#1d3b40"/>
+  <g fill="none" stroke="#f3ead6">
+    <path d="M41 90L101 170M215 90L155 170" stroke-width="6"/>
+    <path d="M36.3 97A110 110 0 0 1 219.700 97" stroke-width="25"/>
+    <path d="M69.700 114.500A74 74 0 0 1 186.300 114.500" stroke-width="13"/>
+    <path d="M89.400 129.800A49 49 0 0 1 166.600 129.800" stroke-width="12"/>
+  </g>
+  <rect x="98" y="164" width="60" height="60" fill="#f0963a"/>
+  <path d="M105 171H151V217H105Z" fill="#c96a1c"/>
+  <path d="M98 172V164H106L158 216V224H150Z" fill="#f0963a"/>
+</svg>

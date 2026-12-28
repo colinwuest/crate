@@ -1,3 +1,5 @@
+<img src="crates/client/assets/logo.svg" width="112" align="right" alt="The logo: a crate under a parachute that is also radio waves">
+
 # Combat Radio Audio Transport Engine
 
 [![CI](https://github.com/colinwuest/crate/actions/workflows/ci.yml/badge.svg)](https://github.com/colinwuest/crate/actions/workflows/ci.yml)

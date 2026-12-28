@@ -45,7 +45,7 @@ jobs:
           $log = "$env:RUNNER_TEMP/tests.log"
           cargo llvm-cov --no-fail-fast --locked --workspace --exclude acre-oracle --lcov --output-path "$env:RUNNER_TEMP/lcov.info" 2>&1 | Tee-Object $log
           if ($LASTEXITCODE) { python tools/failures.py $log; exit 1 }
-          python tools/coverage.py "$env:RUNNER_TEMP/lcov.info" 90
+          python tools/coverage.py "$env:RUNNER_TEMP/lcov.info" 99
       - name: Licences of libraries
         run: |
           python tools/third-party.py x86_64-pc-windows-msvc "$env:RUNNER_TEMP/THIRD-PARTY.txt"

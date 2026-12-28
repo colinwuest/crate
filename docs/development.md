@@ -61,7 +61,7 @@ for a few seconds. Questions and the clipboard are tested on a desktop that nobo
 This counts lines of the program only: the tests themselves, the imitation client, the
 examples and `acre-oracle` are left out, as they would only make the figure look better.
 It is 100 % on a PC with Windows, a sound card and graphics. The build on GitHub lacks the
-last two, so it asks for less. The few lines that are only for Linux are not in the figure;
+last two, so it asks for 99 %. The few lines that are only for Linux are not in the figure;
 the same tests run there, too.
 
 ### Looking at the window
@@ -72,6 +72,11 @@ shows the window with an invented server and players in it, without Arma or a so
 Others are `settings`, `strict` (settings where only push to talk is allowed), `login`, `connecting`, `trouble` and `setup`, each `light` or `dark`.
 With a file name at the end it saves a picture. `tools/pictures.ps1` takes all those in
 `docs/images`, with the frame of the window.
+
+### The logo
+
+It is drawn in `crates/client/assets/logo.svg`, and simpler for small sizes in
+`logo-small.svg`. `tools/icon.py` makes the icon from both.
 
 ### Many players
 

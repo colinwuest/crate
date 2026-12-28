@@ -6,7 +6,7 @@ param([Parameter(Mandatory)][string]$Scene, [string]$Folder)
 $ErrorActionPreference = 'Stop'
 if (-not $Folder) { $Folder = "$PSScriptRoot\..\docs\images" }
 $Folder = (Resolve-Path $Folder).Path
-Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Win {
@@ -15,6 +15,7 @@ public static class Win {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr w);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Box b);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr dc, uint how);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int width, int height, uint how);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr w, int what, out Box b, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr w, int what, ref int value, int size);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w, uint message, IntPtr a, IntPtr b);
@@ -53,9 +54,15 @@ function Save-Window($window, $file) {
 # One at a time, as only the window in front has a frame at its best.
 foreach ($p in ('main', 'light', 'in-game'), ('main', 'dark', 'in-game-dark'), ('login', 'light', 'connect'), ('settings', 'light', 'settings')) {
     $process = Start-Process $Scene $p[0], $p[1] -PassThru -WindowStyle Normal
-    Start-Sleep 4
+    Start-Sleep 1
     $process.Refresh()
     $window = $process.MainWindowHandle
+    # Away from the pointer, which would make it explain what it is on.
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $left = $screen.Left + 40
+    if ([Windows.Forms.Cursor]::Position.X -lt $screen.Left + $screen.Width / 2) { $left += $screen.Width / 2 }
+    [void][Win]::SetWindowPos($window, 0, $left, $screen.Top + 40, 0, 0, 0x15)
+    Start-Sleep 3
     # Windows colours a frame only when it next draws it.
     $dark = [int]($p[1] -eq 'dark')
     [void][Win]::DwmSetWindowAttribute($window, 20, [ref]$dark, 4)
