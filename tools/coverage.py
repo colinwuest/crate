@@ -51,5 +51,9 @@ print(f"{'All':32}{covered:6} of{everything:5}{share:7.1f} %")
 if "GITHUB_ACTIONS" in os.environ:
     # To be seen without opening the log.
     print(f"::notice title=Tested::{share:.1f} % of the lines, at least {minimum:g} % needed")
+if "GITHUB_OUTPUT" in os.environ:
+    # For the badge. Never rounded up: 100 has to mean every line.
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"share={int(share * 10) / 10:g}", file=output)
 if share < minimum:
     sys.exit(f"Less than {minimum:g} % of the lines are tested.")

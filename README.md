@@ -5,6 +5,9 @@
 # Combat Radio Audio Transport Engine
 
 [![CI](https://github.com/colinwuest/crate/actions/workflows/ci.yml/badge.svg)](https://github.com/colinwuest/crate/actions/workflows/ci.yml)
+[![Matches the ACRE2 plugin](https://img.shields.io/github/actions/workflow/status/colinwuest/crate/compare.yml?branch=main&label=matches%20ACRE2%20plugin)](https://github.com/colinwuest/crate/actions/workflows/compare.yml)
+[![Latest version](https://img.shields.io/github/v/release/colinwuest/crate?label=version)](https://github.com/colinwuest/crate/releases/latest)
+[![Test coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fcolinwuest%2Fcrate%2Fbadges%2Fcoverage.json)](docs/development.md)
 [![Licence: GPL v3](https://img.shields.io/badge/licence-GPLv3-blue.svg)](LICENSE)
 
 Voice chat for Arma 3 groups that use

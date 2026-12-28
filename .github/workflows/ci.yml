@@ -23,6 +23,8 @@ jobs:
     name: Windows
     runs-on: windows-latest
     timeout-minutes: 45
+    outputs:
+      share: ${{ steps.tests.outputs.share }}
     steps:
       - uses: actions/checkout@v7
       - run: |
@@ -40,6 +42,7 @@ jobs:
           "ACRE_SPEECH_WAV=$env:RUNNER_TEMP\speech.wav" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
       - run: cargo install cargo-llvm-cov --locked
       - name: Tests, and how much of the code they run
+        id: tests
         # Less than at home: there is no sound card, and no graphics for the real window.
         run: |
           $log = "$env:RUNNER_TEMP/tests.log"
@@ -80,3 +83,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p acre-server -p acre-proto -p acre-core
       - run: cargo build --locked --release -p acre-server
+
+  badge:
+    name: Coverage badge
+    # The only job that may write to the repository, so it runs nothing from it.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      SHARE: ${{ needs.windows.outputs.share }}
+      TOKEN: ${{ github.token }}
+      REMOTE: ${{ github.server_url }}/${{ github.repository }}
+    steps:
+      - name: Put the figure on the branch "badges", which has nothing else
+        run: |
+          git init -q -b badges --object-format=sha256 badges
+          cd badges
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"brightgreen"}\n' "$SHARE" > coverage.json
+          git add coverage.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Coverage: $SHARE %"
+          git -c http.extraheader="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" push -qf "$REMOTE" badges
