@@ -1,4 +1,5 @@
-//! The window with an invented evening in it, for looking at it and for the pictures in `docs`.
+//! The window with an invented evening in it, for looking at it and for the pictures in `docs`,
+//! which `tools/pictures.ps1` takes.
 //!
 //!     cargo run -p acre-client --example scene -- main light
 //!     cargo run -p acre-client --example scene -- settings dark picture.png
