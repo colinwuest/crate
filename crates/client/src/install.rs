@@ -2,6 +2,7 @@
 //! to where the user's programs are. Nothing here needs administrator rights.
 
 use anyhow::{ensure, Context, Result};
+use regex_lite::Regex;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -202,13 +203,30 @@ fn shortcut(path: &Path, program: &Path, arguments: &str, description: &str) -> 
     Ok(())
 }
 
+/// Of the window: also says where one is, unless that is called the same as the program.
+pub fn title(server: Option<&str>) -> String {
+    match server.map(acre_proto::tidy_name) {
+        Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case("CRATE") => format!("CRATE - {name}"),
+        _ => "CRATE".into(),
+    }
+}
+
+/// What `title` makes, for any server.
+const TITLE: &str = "^CRATE( - .+)?$";
+
 /// Asks windows of `program` to close, and waits a little for it.
 fn close_running(program: &Path) {
+    let ours = Regex::new(TITLE).expect("a valid constant");
     let mut processes = Vec::new();
     unsafe {
         let mut window = HWND::default();
-        while let Ok(next) = FindWindowExW(None, Some(window), PCWSTR::null(), &HSTRING::from("CRATE")) {
+        while let Ok(next) = FindWindowExW(None, Some(window), PCWSTR::null(), PCWSTR::null()) {
             window = next;
+            let mut title = [0u16; 512];
+            let length = GetWindowTextW(window, &mut title) as usize;
+            if !ours.is_match(&String::from_utf16_lossy(&title[..length])) {
+                continue;
+            }
             let mut process = 0;
             GetWindowThreadProcessId(window, Some(&mut process));
             if process != std::process::id() && program_of(process).is_some_and(|p| same(&p, program)) {
@@ -261,6 +279,21 @@ pub fn start(program: &Path, arguments: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_are_recognised() {
+        let ours = Regex::new(TITLE).unwrap();
+        assert_eq!(title(Some("Example Group")), "CRATE - Example Group");
+        for same in [None, Some("CRATE"), Some("Crate"), Some(" "), Some("\u{200b}")] {
+            assert_eq!(title(same), "CRATE");
+        }
+        for server in [None, Some("Example Group"), Some("Überall - (1)")] {
+            assert!(ours.is_match(&title(server)), "{server:?}");
+        }
+        for other in ["", "CRATE Setup", "CRATE test voice", "My CRATE", "CRATES", "CRATE - "] {
+            assert!(!ours.is_match(other), "{other}");
+        }
+    }
 
     #[test]
     fn names_that_install() {

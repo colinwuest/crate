@@ -44,7 +44,8 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
 
 <img src="images/in-game.png" width="400" alt="The main window during a mission">
 
-- Below the server's name: time connected, ping and packet loss. Point at it for details.
+- At the top: time connected, ping, and packet loss of what you send and hear. Point at it
+  for details. The button next to it disconnects. The server's name is in the window's title.
 - **Channels:** double-click one to join it, or press the arrow that appears when the pointer is on it.
   The number is how many people are there.
 - **People:** the line turns green while someone talks. Right-click a name to change how

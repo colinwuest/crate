@@ -1,5 +1,10 @@
 # Changes
 
+## 0.1.2
+
+- The server's name is now in the window's title, and the connection details are at the very
+  top, next to the button to disconnect.
+
 ## 0.1.1
 
 - A new look, light or dark as in Windows' settings: channels as cards, everybody's state in

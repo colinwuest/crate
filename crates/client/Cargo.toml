@@ -11,6 +11,7 @@ name = "crate-voice"
 path = "src/main.rs"
 
 [dependencies]
+regex-lite = "0.1"
 acre-core = { workspace = true }
 acre-proto = { workspace = true }
 acre-update = { workspace = true }

@@ -23,7 +23,7 @@ dependencies = [
 
 [[package]]
 name = "acre-client"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "acre-core",
  "acre-dummy",
@@ -42,6 +42,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "png",
  "quinn",
+ "regex-lite",
  "ring",
  "rustls",
  "serde",
@@ -56,14 +57,14 @@ dependencies = [
 
 [[package]]
 name = "acre-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libloading 0.9.1",
 ]
 
 [[package]]
 name = "acre-dummy"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "acre-proto",
  "anyhow",
@@ -75,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "acre-oracle"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "acre-core",
  "libloading 0.9.1",
@@ -83,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "acre-proto"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "bytes",
@@ -95,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "acre-server"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "acre-dummy",
  "acre-proto",
@@ -117,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "acre-update"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "acre-dummy",
  "anyhow",
@@ -2479,6 +2480,12 @@ checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
 ]
+
+[[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "ring"

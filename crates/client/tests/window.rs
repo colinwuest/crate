@@ -172,7 +172,7 @@ fn an_evening() {
     ann.look();
     ann.window.key_press(egui::Key::Enter);
     ann.look();
-    ann.wait_for("Our server");
+    ann.wait_for("Disconnect");
     for text in ["Lobby", "ACRE", "Staff (password)", "Ann", "Bob", "Cat", "in game", "mic off", "sound off"] {
         ann.wait_for(text);
     }
@@ -413,7 +413,7 @@ fn trouble_with_the_connection() {
     ann.click("Connect");
     ann.wait_for(IDENTITY_CHANGED);
     ann.click("Trust the new identity");
-    ann.wait_for("Our server");
+    ann.wait_for("Disconnect");
 
     // The server goes away.
     drop(stop);
@@ -524,6 +524,8 @@ fn the_installer_tells_what_went_wrong() {
 /// The real program, with folders and pipes of its own.
 #[test]
 fn installs_starts_and_removes_itself() {
+    let runtime = Runtime::new().unwrap();
+    let (server, _stop) = serve(&runtime);
     let root = std::env::temp_dir().join(format!("crate-itself-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let setup = root.join("CRATE-Setup.exe");
@@ -545,11 +547,16 @@ fn installs_starts_and_removes_itself() {
     assert!(program.exists() && root.join("CRATE.lnk").exists());
     let settings = root.join("settings/crate-voice");
     std::fs::create_dir_all(&settings).unwrap();
-    std::fs::write(settings.join("config.toml"), "server = \"127.0.0.1:1\"\nname = \"Ann\"").unwrap();
+    let config = format!("server = \"{server}\"\nname = \"Ann\"\npassword = \"sesame\"\n");
+    std::fs::write(settings.join("config.toml"), config).unwrap();
     // One that has ended, so that there is nothing to wait for.
     let mut second = run(&program, &["--after", &first.id().to_string(), "--connect"]);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(second.try_wait().unwrap().is_none(), graphics, "it is running");
+    // It has to be recognised whatever the server is called.
+    let title: Vec<u16> = "CRATE - Our server\0".encode_utf16().collect();
+    let window = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr()) };
+    assert_eq!(!window.is_null(), graphics, "the title");
 
     // Installing over it closes it first.
     assert!(run(&setup, &["--quiet"]).wait().unwrap().success());
@@ -578,7 +585,7 @@ fn everything_there_is_to_say_about_the_connection() {
     ann.wait_for("Enter your name and the server's address first.");
     ann.state.lock().config.name = "Ann".into();
     network.connect();
-    ann.wait_for("Our server");
+    ann.wait_for("Disconnect");
     let start = Instant::now();
     while ann.state.lock().online().unwrap().my_channel() != 1 {
         assert!(start.elapsed() < Duration::from_secs(3), "the game's channel");
@@ -618,7 +625,7 @@ fn the_server_may_allow_only_push_to_talk() {
     });
     assert!(!ann.sees("No push-to-talk key yet"));
     ann.click("Connect");
-    ann.wait_for("Our server");
+    ann.wait_for("Disconnect");
     ann.wait_for("No push-to-talk key yet");
     ann.look(); // that line has moved the buttons
     ann.click("Settings");

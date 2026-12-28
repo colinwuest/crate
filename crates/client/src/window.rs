@@ -34,6 +34,8 @@ pub struct App {
     devices: [Vec<(String, String)>; 2],
     flags: Option<egui::TextureHandle>,
     logo: Option<egui::TextureHandle>,
+    /// Of the window, as last set.
+    title: String,
 }
 
 /// Somebody in the list, and whether they are talking.
@@ -80,6 +82,7 @@ impl App {
             devices: Default::default(),
             flags: None,
             logo: None,
+            title: crate::install::title(None),
         }
     }
 
@@ -118,20 +121,19 @@ impl App {
     /// What is above everything else, if there is anything to say.
     fn top(&mut self, ui: &mut egui::Ui, c: &mut Config, v: &View) {
         let look = look(ui);
-        if let Some((_, server, ..)) = &v.online {
+        if v.online.is_some() {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::icon_button(ui, Icon::Leave, "Disconnect").clicked() {
                         self.network.disconnect();
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(theme::heading(server)).truncate());
+                        if let Some(r) = v.report {
+                            statistics(ui, &r, v.drops);
+                        }
                     });
                 });
             });
-            if let Some(r) = v.report {
-                statistics(ui, &r, v.drops);
-            }
         }
         let update = self.update.lock().clone();
         if let Progress::Ready(version) = update {
@@ -680,7 +682,7 @@ fn statistics(ui: &mut egui::Ui, r: &Report, drops: u32) {
         theme::icon(ui.painter(), icon, rect.left_center() + vec2(7.0, 0.0), color, false);
         ui.painter().galley(pos2(rect.left() + 19.0, rect.center().y - text.size().y / 2.0), text, color);
     };
-    let row = ui.horizontal_wrapped(|ui| {
+    let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         ui.spacing_mut().interact_size.y = 18.0;
         let s = r.connected.as_secs();
@@ -729,6 +731,11 @@ impl App {
             return;
         }
         let (before, view) = self.view();
+        let title = crate::install::title(view.online.as_ref().map(|o| o.1.as_str()));
+        if title != self.title {
+            self.title.clone_from(&title);
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
         let mut config = before.clone();
         let space = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(12, 10));
         let ready = matches!(&*self.update.lock(), Progress::Ready(_));
