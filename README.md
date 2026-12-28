@@ -1,6 +1,4 @@
-# CRATE
-
-**Combat Radio Audio Transport Engine**
+# Combat Radio Audio Transport Engine
 
 [![CI](https://github.com/colinwuest/crate/actions/workflows/ci.yml/badge.svg)](https://github.com/colinwuest/crate/actions/workflows/ci.yml)
 [![Licence: GPL v3](https://img.shields.io/badge/licence-GPLv3-blue.svg)](LICENSE)
