@@ -22,7 +22,7 @@ The server also builds on Linux:
 | --- | --- |
 | Message parsing, sound upload, channel choice, engine behaviour, version recognition | `crates/core` |
 | Encoding, compatibility with earlier versions, quality grades | `crates/proto` |
-| Configuration, rate limits | `crates/server` |
+| Configuration, rate limits, and the server under attack by an imitation client (`crates/dummy`) | `crates/server` |
 | Signatures, damaged downloads, versions | `crates/update` |
 | Jitter buffer, levelling, resampling, statistics, settings, flags, installing and removing | `crates/client` |
 | Real server and clients with an imitation game: positions, radios, reconnecting, a lossy line, the test voice | `crates/client/tests` (Windows) |
@@ -89,7 +89,7 @@ Debug builds never look for updates.
 
 | Workflow | When | |
 | --- | --- | --- |
-| [CI](../.github/workflows/ci.yml) | Every push and pull request | Formatting, Clippy without warnings, all tests on Windows including automatic volume, a release build that is installed and removed, and tests of the server on Linux |
+| [CI](../.github/workflows/ci.yml) | Every push and pull request | Formatting, Clippy without warnings, all tests on Windows including automatic volume, a release build that is installed and removed, tests of the server on Linux, and a check for known vulnerabilities in libraries, also weekly |
 | [Release](../.github/workflows/release.yml) | Tags such as `v0.2.0` | See below |
 | [Compare with ACRE2](../.github/workflows/compare.yml) | Changes to the engine, and by hand | Downloads both supported releases of ACRE2, runs the comparison for 2, 6 and 8 speakers, and a session through each real game extension |
 

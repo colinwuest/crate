@@ -14,7 +14,10 @@ pub const ALPN: &[u8] = b"acre-voice";
 /// Name in the self-signed certificate; clients pin the certificate instead.
 pub const TLS_NAME: &str = "acre-voice";
 pub const DEFAULT_PORT: u16 = 9990;
+/// Largest message to a client; a full list of users has to fit.
 pub const MAX_MESSAGE: usize = 256 * 1024;
+/// Largest message to a server. It has to set memory aside before it knows who is there.
+pub const MAX_REQUEST: usize = 4096;
 pub const MAX_NAME: usize = 40;
 pub const MAX_PLUGIN_TEXT: usize = 1024;
 /// The one refusal worth waiting out.
@@ -176,12 +179,15 @@ fn frame(body: Vec<u8>) -> Bytes {
 }
 
 /// Reads one message; `Ok(None)` when the peer closed the stream cleanly.
-pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream) -> Result<Option<T>> {
-    Ok(receive_greeting(stream).await?.map(|(message, _)| message))
+pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream, limit: usize) -> Result<Option<T>> {
+    Ok(receive_greeting(stream, limit).await?.map(|(message, _)| message))
 }
 
 /// Also tells the other side's level of [`EXTRAS`].
-pub async fn receive_greeting<T: DeserializeOwned>(stream: &mut quinn::RecvStream) -> Result<Option<(T, u8)>> {
+pub async fn receive_greeting<T: DeserializeOwned>(
+    stream: &mut quinn::RecvStream,
+    limit: usize,
+) -> Result<Option<(T, u8)>> {
     let mut head = [0u8; 4];
     match stream.read_exact(&mut head).await {
         Ok(()) => {}
@@ -189,7 +195,7 @@ pub async fn receive_greeting<T: DeserializeOwned>(stream: &mut quinn::RecvStrea
         Err(e) => return Err(e.into()),
     }
     let len = u32::from_le_bytes(head) as usize;
-    if len > MAX_MESSAGE {
+    if len > limit {
         bail!("oversized message ({len} bytes)");
     }
     let mut body = vec![0u8; len];
@@ -236,9 +242,20 @@ impl Voice {
     }
 }
 
+/// Characters that show nothing or reorder what is around them. With these, two different
+/// names could look the same.
+fn is_invisible(c: char) -> bool {
+    matches!(c as u32,
+        0xad | 0x34f | 0x61c | 0x115f | 0x1160 | 0x17b4 | 0x17b5 | 0x180b..=0x180f | 0x200b..=0x200f
+        | 0x2028..=0x202e | 0x2060..=0x206f | 0x2800 | 0x3164 | 0xfe00..=0xfe0f | 0xfeff | 0xffa0
+        | 0xfff0..=0xfffb | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0000..=0xe0fff)
+}
+
 /// Makes a user-supplied name fit for display.
 pub fn tidy_name(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect();
+    // Other kinds of space, and several in a row, look like one.
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = name.chars().filter(|c| !c.is_control() && !is_invisible(*c)).take(MAX_NAME).collect();
     name.trim().to_owned()
 }
 
@@ -267,6 +284,16 @@ mod tests {
         assert_eq!((grade(5.0, 0.0), grade(0.0, 0.5), grade(30.0, 9.0)), (Grade::Poor, Grade::Poor, Grade::Poor));
         assert_eq!(Quality { ping_ms: 900, loss_out: 0, loss_in: None }.grade(), Grade::Good);
         assert_eq!((Country::new("de"), Country::new("DEU"), Country::new("001")), (None, None, None));
+    }
+
+    #[test]
+    fn names_are_what_they_look_like() {
+        assert_eq!(tidy_name("  Zoë  O'Neill \u{1f600}"), "Zoë O'Neill \u{1f600}");
+        for trick in ["Bob\u{200b}", "\u{202e}Bob", "B\u{ad}ob", "Bob\u{3164}", "Bo\u{0}b", "\u{a0}Bob\u{2003}"] {
+            assert_eq!(tidy_name(trick), "Bob", "{trick:?}");
+        }
+        assert_eq!(tidy_name("\u{200b}\u{2800} \n"), "");
+        assert_eq!(tidy_name(&"x".repeat(1000)).len(), MAX_NAME);
     }
 
     #[test]

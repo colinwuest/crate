@@ -61,6 +61,7 @@ written in Rust. The Arma mod stays exactly as it is.
 | [How it works](docs/architecture.md) | The parts, the audio path, and differences from the original |
 | [Protocol](docs/protocol.md) | What client, server and game say to each other |
 | [Development](docs/development.md) | Building, tests, CI, and comparing with the original plugin |
+| [Security](SECURITY.md) | Reporting problems |
 | [Changes](CHANGELOG.md) | |
 
 ## Credits and licence

@@ -211,7 +211,9 @@ async fn session(state: &Shared) -> Result<()> {
     let (mut send, mut incoming) = connection.open_bi().await?;
     send.write_all(&encode_greeting(&ToServer::Hello { version: VERSION, name, password })).await?;
     let (welcome, level) =
-        match tokio::time::timeout(Duration::from_secs(10), receive_greeting::<ToClient>(&mut incoming)).await?? {
+        match tokio::time::timeout(Duration::from_secs(10), receive_greeting::<ToClient>(&mut incoming, MAX_MESSAGE))
+            .await??
+        {
             Some((w @ ToClient::Welcome { .. }, level)) => (w, level),
             Some((ToClient::Refused(reason), _)) if reason == FULL => bail!(reason),
             Some((ToClient::Refused(reason), _)) => bail!(Final(reason)),
@@ -240,7 +242,7 @@ async fn session(state: &Shared) -> Result<()> {
             anyhow::Ok(())
         } => r,
         r = async {
-            while let Some(m) = receive::<ToClient>(&mut incoming).await? {
+            while let Some(m) = receive::<ToClient>(&mut incoming, MAX_MESSAGE).await? {
                 state.lock().on_server_message(m);
             }
             anyhow::Ok(())

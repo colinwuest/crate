@@ -14,7 +14,7 @@ the first connection and accept no other afterwards.
 
 The client opens one bidirectional stream. Each message is a 32-bit little-endian length
 followed by a [postcard](https://postcard.jamesmunns.com/wire-format)-encoded enum of at
-most 256 KiB.
+most 4 KiB to the server and 256 KiB to the client.
 
 | Client to server | |
 | --- | --- |

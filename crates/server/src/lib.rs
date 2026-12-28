@@ -7,9 +7,9 @@ use parking_lot::Mutex;
 use quinn::{Connection, Endpoint};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -76,18 +76,20 @@ impl Identity {
             return Ok(Self { certificate: read(&cert)?.into(), key: read(&key)? });
         }
         let made = Self::generate()?;
-        let write = |p: &Path, data: &[u8]| -> Result<()> {
-            use std::io::Write;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            options.open(p).and_then(|mut f| f.write_all(data)).with_context(|| format!("writing {}", p.display()))
-        };
-        write(&key, &made.key)?;
-        write(&cert, &made.certificate)?;
+        write_private(&key, &made.key)?;
+        write_private(&cert, &made.certificate)?;
         Ok(made)
     }
+}
+
+/// Writes a new file that, on Unix, only its owner can read.
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path).and_then(|mut f| f.write_all(data)).with_context(|| format!("writing {}", path.display()))
 }
 
 struct Peer {
@@ -102,6 +104,7 @@ struct Peer {
 struct Shared {
     config: Config,
     peers: Mutex<(BTreeMap<u16, Peer>, u16)>,
+    doorman: Mutex<Doorman>,
 }
 
 impl Shared {
@@ -152,12 +155,20 @@ impl Server {
             .max_idle_timeout(Some(Duration::from_secs(15).try_into()?))
             .max_concurrent_bidi_streams(1u32.into())
             .max_concurrent_uni_streams(0u32.into())
+            // What one connection can make us hold in memory.
+            .stream_receive_window(65_536u32.into())
+            .receive_window(65_536u32.into())
+            .send_window(1 << 20)
+            .datagram_receive_buffer_size(Some(64 * 1024))
             // Late voice is useless voice: keep queues short.
             .datagram_send_buffer_size(48 * 1024);
         quic.transport_config(Arc::new(transport));
         let endpoint =
             Endpoint::server(quic, config.listen).with_context(|| format!("listening on {}", config.listen))?;
-        Ok(Self { endpoint, shared: Arc::new(Shared { config, peers: Mutex::new((BTreeMap::new(), 0)) }) })
+        Ok(Self {
+            endpoint,
+            shared: Arc::new(Shared { config, peers: Mutex::new((BTreeMap::new(), 0)), doorman: Default::default() }),
+        })
     }
 
     pub fn local_addr(&self) -> Result<SocketAddr> {
@@ -186,19 +197,95 @@ impl Server {
                 incoming.refuse();
                 continue;
             };
+            let address = incoming.remote_address();
+            let Some(visit) = Visit::begin(&self.shared, address.ip()) else {
+                incoming.refuse();
+                continue;
+            };
             let shared = self.shared.clone();
             tokio::spawn(async move {
-                let address = incoming.remote_address();
-                if let Err(e) = session(shared, incoming, permit).await {
-                    println!("{address}: {e:#}");
+                if let Err(e) = session(shared.clone(), incoming, (permit, visit)).await {
+                    // Somebody knocking all day must not fill the disk either.
+                    if shared.doorman.lock().log.take(1.0) {
+                        println!("{address}: {e:#}");
+                    }
                 }
             });
         }
     }
 }
 
+/// Without giving away by its timing how much of it was right.
 fn same_password(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+    let digest = |s: &str| ring::digest::digest(&ring::digest::SHA256, s.as_bytes());
+    digest(a).as_ref().iter().zip(digest(b).as_ref()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// Keeps an eye on where connections come from. Addresses cannot be made up: each has
+/// proven that it receives what we send there.
+struct Doorman {
+    visitors: HashMap<IpAddr, Visitor>,
+    log: Allowance,
+}
+
+struct Visitor {
+    /// Connections that have not been let in yet.
+    greeting: usize,
+    /// Wrong passwords still allowed, for the server and for channels.
+    logins: Allowance,
+    channels: Allowance,
+}
+
+impl Default for Doorman {
+    fn default() -> Self {
+        Self { visitors: HashMap::new(), log: Allowance::new(5.0, 100.0) }
+    }
+}
+
+impl Doorman {
+    const GREETING: usize = 10;
+
+    fn visitor(&mut self, address: IpAddr) -> &mut Visitor {
+        // Whoever has one IPv6 address normally has 2^64 of them.
+        let address = match address.to_canonical() {
+            IpAddr::V6(a) => Ipv6Addr::from_bits(a.to_bits() >> 64 << 64).into(),
+            v4 => v4,
+        };
+        if self.visitors.len() >= 1000 {
+            self.visitors.retain(|_, v| v.greeting > 0 || !v.logins.is_full() || !v.channels.is_full());
+        }
+        self.visitors.entry(address).or_insert_with(|| Visitor {
+            greeting: 0,
+            // Five tries, then one every 20 seconds.
+            logins: Allowance::new(0.05, 5.0),
+            // More, as missions may try a password by themselves.
+            channels: Allowance::new(0.1, 20.0),
+        })
+    }
+}
+
+/// Counts a connection until it has been let in or turned away.
+struct Visit {
+    shared: Arc<Shared>,
+    address: IpAddr,
+}
+
+impl Visit {
+    fn begin(shared: &Arc<Shared>, address: IpAddr) -> Option<Self> {
+        let mut doorman = shared.doorman.lock();
+        let visitor = doorman.visitor(address);
+        if visitor.greeting >= Doorman::GREETING {
+            return None;
+        }
+        visitor.greeting += 1;
+        Some(Self { shared: shared.clone(), address })
+    }
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        self.shared.doorman.lock().visitor(self.address).greeting -= 1;
+    }
 }
 
 /// Lets through bursts, but not floods.
@@ -214,33 +301,57 @@ impl Allowance {
         Self { tokens: burst, rate, burst, at: Instant::now() }
     }
 
-    fn take(&mut self) -> bool {
+    fn refill(&mut self) {
         let now = Instant::now();
         self.tokens = (self.tokens + (now - self.at).as_secs_f64() * self.rate).min(self.burst);
         self.at = now;
-        if self.tokens < 1.0 {
+    }
+
+    fn take(&mut self, amount: f64) -> bool {
+        self.refill();
+        if self.tokens < amount {
             return false;
         }
-        self.tokens -= 1.0;
+        self.tokens -= amount;
         true
+    }
+
+    fn is_empty(&mut self) -> bool {
+        self.refill();
+        self.tokens < 1.0
+    }
+
+    fn is_full(&mut self) -> bool {
+        self.refill();
+        self.tokens >= self.burst
     }
 }
 
 async fn session(
     shared: Arc<Shared>,
     incoming: quinn::Incoming,
-    permit: tokio::sync::OwnedSemaphorePermit,
+    waiting: (tokio::sync::OwnedSemaphorePermit, Visit),
 ) -> Result<()> {
-    let limit = Duration::from_secs(10);
-    let connection = tokio::time::timeout(limit, incoming.accept()?).await??;
-    let (mut send, mut receive_stream) = tokio::time::timeout(limit, connection.accept_bi()).await??;
-    let hello = tokio::time::timeout(limit, receive_greeting::<ToServer>(&mut receive_stream)).await??;
+    let address = incoming.remote_address();
+    let greeting = async {
+        let connection = incoming.accept()?.await?;
+        let (send, mut incoming) = connection.accept_bi().await?;
+        let hello = receive_greeting::<ToServer>(&mut incoming, MAX_REQUEST).await?;
+        anyhow::Ok((connection, send, incoming, hello))
+    };
+    let greeting = tokio::time::timeout(Duration::from_secs(10), greeting).await.context("no greeting")??;
+    let (connection, mut send, mut receive_stream, hello) = greeting;
     let (hello, level) = hello.unzip();
+    let locked_out = shared.doorman.lock().visitor(address.ip()).logins.is_empty();
     let refusal = match &hello {
         Some(ToServer::Hello { version, .. }) if *version != VERSION => {
             Some(format!("This server speaks protocol {VERSION}, your client {version}. Please update."))
         }
+        Some(ToServer::Hello { .. }) if locked_out => {
+            Some("Too many wrong passwords from your address. Wait a minute.".to_owned())
+        }
         Some(ToServer::Hello { password, .. }) if !same_password(password, &shared.config.password) => {
+            shared.doorman.lock().visitor(address.ip()).logins.take(1.0);
             tokio::time::sleep(Duration::from_secs(1)).await;
             Some("Wrong server password.".to_owned())
         }
@@ -265,7 +376,8 @@ async fn session(
             bail!("refused: {reason}");
         }
     };
-    drop(permit);
+    drop(waiting);
+    let _seat = Seat { shared: &shared, id };
     println!("{}: {name:?} joined as #{id}", connection.remote_address());
 
     let writer = async {
@@ -275,21 +387,25 @@ async fn session(
         anyhow::Ok(())
     };
     let reader = async {
-        let mut allowance = Allowance::new(100.0, 300.0);
-        while let Some(message) = receive::<ToServer>(&mut receive_stream).await? {
-            if !allowance.take() {
+        // Most of it goes to everyone else, so this is multiplied.
+        let mut allowance = Allowance::new(30.0, 300.0);
+        while let Some(message) = receive::<ToServer>(&mut receive_stream, MAX_REQUEST).await? {
+            if !allowance.take(1.0) {
                 bail!("flooding");
             }
-            handle(&shared, id, message)?;
+            handle(&shared, id, address.ip(), message)?;
         }
         anyhow::Ok(())
     };
     let voice = async {
         // 50 packets a second is normal speech.
-        let mut allowance = Allowance::new(75.0, 100.0);
+        let mut packets = Allowance::new(75.0, 100.0);
+        // Half as much again as voices should take, or did before they could be told.
+        let bytes = shared.config.voice_kbps.clamp(64, 160) as f64 * 1000.0 / 8.0 * 1.5;
+        let mut bytes = Allowance::new(bytes, bytes);
         loop {
             let packet = connection.read_datagram().await?;
-            if allowance.take() {
+            if packets.take(1.0) && bytes.take(packet.len() as f64) {
                 relay_voice(&shared, id, &packet);
             }
         }
@@ -298,14 +414,23 @@ async fn session(
     };
     let result = tokio::select! { r = writer => r, r = reader => r, r = voice => r };
 
-    {
-        let mut peers = shared.peers.lock();
-        peers.0.remove(&id);
-        Shared::everyone(&peers.0, &ToClient::Left(id));
-    }
     connection.close(0u32.into(), b"");
     println!("#{id} {name:?} left{}", result.err().map(|e| format!(" ({e:#})")).unwrap_or_default());
     Ok(())
+}
+
+/// Gives up someone's place, however their session ends.
+struct Seat<'a> {
+    shared: &'a Shared,
+    id: u16,
+}
+
+impl Drop for Seat<'_> {
+    fn drop(&mut self) {
+        let mut peers = self.shared.peers.lock();
+        peers.0.remove(&self.id);
+        Shared::everyone(&peers.0, &ToClient::Left(self.id));
+    }
 }
 
 fn admit(
@@ -354,7 +479,7 @@ fn admit(
     Ok(id)
 }
 
-fn handle(shared: &Shared, id: u16, message: ToServer) -> Result<()> {
+fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Result<()> {
     let mut guard = shared.peers.lock();
     let peers = &mut guard.0;
     let Some(me) = peers.get_mut(&id) else { return Ok(()) };
@@ -365,10 +490,21 @@ fn handle(shared: &Shared, id: u16, message: ToServer) -> Result<()> {
             if me.user.channel == channel {
                 return Ok(());
             }
-            if !target.password.is_empty() && !same_password(&password, &target.password) {
-                let notice = ToClient::Notice(format!("Wrong password for channel \"{}\".", target.name));
-                Shared::tell(me, &encode(&notice));
-                return Ok(());
+            if !target.password.is_empty() {
+                let mut doorman = shared.doorman.lock();
+                let tries = &mut doorman.visitor(address).channels;
+                let problem = if tries.is_empty() {
+                    "Too many wrong passwords. Wait a minute.".to_owned()
+                } else if !same_password(&password, &target.password) {
+                    tries.take(1.0);
+                    format!("Wrong password for channel \"{}\".", target.name)
+                } else {
+                    String::new()
+                };
+                if !problem.is_empty() {
+                    Shared::tell(me, &encode(&ToClient::Notice(problem)));
+                    return Ok(());
+                }
             }
             me.user.channel = channel;
             Shared::everyone(peers, &ToClient::Moved { id, channel });
@@ -408,7 +544,8 @@ fn handle(shared: &Shared, id: u16, message: ToServer) -> Result<()> {
 fn may_say(id: u16, text: &str) -> bool {
     let about = text.split_once(':').filter(|(name, _)| name.starts_with("ext_"));
     let subject = about.and_then(|(_, rest)| rest.split(',').next());
-    subject == Some(id.to_string().as_str()) && text.len() <= MAX_PLUGIN_TEXT
+    let plain = !text.chars().any(char::is_control);
+    subject == Some(id.to_string().as_str()) && text.len() <= MAX_PLUGIN_TEXT && plain
 }
 
 fn relay_voice(shared: &Shared, id: u16, packet: &[u8]) {
@@ -438,7 +575,7 @@ mod tests {
     #[test]
     fn floods_run_dry() {
         let mut a = Allowance::new(10.0, 5.0);
-        assert_eq!((0..100).filter(|_| a.take()).count(), 5);
+        assert_eq!((0..100).filter(|_| a.take(1.0)).count(), 5);
     }
 
     #[test]

@@ -78,6 +78,9 @@ impl Default for Settings {
 const VOICE_BUFFER: usize = 4800;
 const MAX_CHANNELS: usize = 32;
 /// Upper bound on one uploaded sound, so a bad mission cannot exhaust memory.
+/// Uploads at the same time, and sounds in all.
+const MAX_UPLOADS: usize = 64;
+const MAX_SOUNDS: usize = 1000;
 const MAX_SOUND_BASE64: usize = 32 << 20;
 
 struct RadioInsert {
@@ -622,6 +625,10 @@ impl Engine {
         let id = m.str(0);
         let part = m.str(3);
         if !part.is_empty() {
+            // Missions can upload sounds of their own; they must not fill memory or disk.
+            if self.uploads.len() >= MAX_UPLOADS && !self.uploads.contains_key(id) || self.sounds.len() >= MAX_SOUNDS {
+                return;
+            }
             let upload = self.uploads.entry(id.to_owned()).or_default();
             if upload.len() + part.len() <= MAX_SOUND_BASE64 {
                 upload.push_str(part);

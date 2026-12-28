@@ -1,0 +1,130 @@
+//! An imitation client for tests: says whatever it is told to, and trusts any server.
+
+use acre_proto::*;
+use anyhow::{bail, Context, Result};
+use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{crypto::CryptoProvider, DigitallySignedStruct, SignatureScheme};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Nothing here is worth protecting.
+#[derive(Debug)]
+struct Trusting(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for Trusting {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Ok(HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// Where imitation clients connect from. Many can share one.
+pub fn endpoint() -> Result<Endpoint> {
+    #[allow(deprecated)] // as in the client
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Trusting(provider)))
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut config = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls)?));
+    let mut transport = quinn::TransportConfig::default();
+    transport.keep_alive_interval(Some(Duration::from_secs(2)));
+    config.transport_config(Arc::new(transport));
+    let mut endpoint = Endpoint::client(([0, 0, 0, 0], 0).into())?;
+    endpoint.set_default_client_config(config);
+    Ok(endpoint)
+}
+
+pub struct Dummy {
+    pub id: u16,
+    pub channels: Vec<Channel>,
+    pub users: Vec<User>,
+    /// What the server said about itself beyond version 1.
+    pub level: u8,
+    pub connection: Connection,
+    pub send: SendStream,
+    pub incoming: RecvStream,
+}
+
+impl Dummy {
+    /// With `level` 0 it passes for a client from before there were levels.
+    pub async fn join(from: &Endpoint, server: SocketAddr, name: &str, password: &str, level: u8) -> Result<Self> {
+        let connection = from.connect(server, TLS_NAME)?.await?;
+        let (mut send, mut incoming) = connection.open_bi().await?;
+        send.write_all(&greeting(name, password, level)).await?;
+        let (answer, theirs) = receive_greeting(&mut incoming, MAX_MESSAGE).await?.context("no answer")?;
+        match answer {
+            ToClient::Welcome { id, channels, users, .. } => {
+                Ok(Self { id, channels, users, level: theirs, connection, send, incoming })
+            }
+            ToClient::Refused(reason) => bail!("refused: {reason}"),
+            other => bail!("unexpected: {other:?}"),
+        }
+    }
+
+    pub async fn say(&mut self, message: &ToServer) -> Result<()> {
+        Ok(self.send.write_all(&encode(message)).await?)
+    }
+
+    /// The next message, or `None` after some time without any.
+    pub async fn hear(&mut self) -> Result<Option<ToClient>> {
+        match tokio::time::timeout(Duration::from_millis(700), receive(&mut self.incoming, MAX_MESSAGE)).await {
+            Err(_) => Ok(None),
+            Ok(message) => Ok(Some(message?.context("the server is gone")?)),
+        }
+    }
+
+    /// Reads until something matches; an error if it does not come.
+    pub async fn wait<T>(&mut self, mut what: impl FnMut(&ToClient) -> Option<T>) -> Result<T> {
+        while let Some(message) = self.hear().await? {
+            if let Some(found) = what(&message) {
+                return Ok(found);
+            }
+        }
+        bail!("it never came")
+    }
+}
+
+pub fn greeting(name: &str, password: &str, level: u8) -> Vec<u8> {
+    let hello = ToServer::Hello { version: VERSION, name: name.into(), password: password.into() };
+    let mut bytes = encode(&hello).to_vec();
+    if level > 0 {
+        bytes.push(level);
+        let length = (bytes.len() - 4) as u32;
+        bytes[..4].copy_from_slice(&length.to_le_bytes());
+    }
+    bytes
+}

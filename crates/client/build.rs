@@ -14,6 +14,9 @@ fn main() {
         std::fs::write(out, "Run tools/third-party.py for the licences of the libraries in this program.\n").unwrap();
     }
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // Look for system libraries only in the system's folder. The installer runs from
+        // wherever it was downloaded to, where anything might lie next to it.
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         let mut resource = winresource::WindowsResource::new();
         resource
             .set_icon("assets/icon.ico")

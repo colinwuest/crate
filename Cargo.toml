@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/proto", "crates/update", "crates/server", "crates/client", "crates/oracle"]
+members = ["crates/core", "crates/proto", "crates/update", "crates/server", "crates/client", "crates/oracle", "crates/dummy"]
 
 [workspace.package]
 version = "0.1.1"
@@ -9,6 +9,7 @@ license = "GPL-3.0-only"
 repository = "https://github.com/colinwuest/crate"
 
 [workspace.dependencies]
+acre-dummy = { path = "crates/dummy" }
 acre-core = { path = "crates/core" }
 acre-proto = { path = "crates/proto" }
 acre-server = { path = "crates/server" }
@@ -22,7 +23,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
-postcard = { version = "1", features = ["use-std"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
 libloading = "0.9"
 
 [profile.dev]

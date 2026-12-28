@@ -4,6 +4,10 @@
 
 - Clearer voices: Opus now runs in its full-band mode at 64 kbit/s. Servers can choose the
   rate with `voice_kbps`.
+- Security: passwords can no longer be guessed quickly, one address cannot block the
+  server's door, flooding cuts off only the one who does it, and names cannot contain
+  invisible characters. The client ignores voices of people it was not told about, limits
+  what missions can store, and loads system libraries only from Windows' folder.
 
 ## 0.1.0
 

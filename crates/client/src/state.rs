@@ -162,7 +162,8 @@ impl State {
     }
 
     pub fn notice(&mut self, text: impl Into<String>) {
-        self.notices.push_back(text.into());
+        // Some come from the server.
+        self.notices.push_back(text.into().chars().take(500).collect());
         while self.notices.len() > 200 {
             self.notices.pop_front();
         }
@@ -425,7 +426,7 @@ impl State {
                 }
             }
             ToClient::People(people) => {
-                for p in people.into_iter().filter(|p| p.id != me) {
+                for p in people.into_iter().filter(|p| p.id != me && o.users.contains_key(&p.id)) {
                     o.people.insert(p.id, p);
                 }
             }
@@ -474,6 +475,12 @@ impl State {
     }
 
     pub fn on_voice(&mut self, from: u16, voice: Voice) {
+        // Late words of someone who has gone; or a server making people up, each of whom
+        // would take memory.
+        let Some(o) = self.online() else { return };
+        if from == o.id || o.users.get(&from).is_none_or(|u| u.channel != o.my_channel()) {
+            return;
+        }
         if let std::collections::hash_map::Entry::Vacant(slot) = self.streams.entry(from) {
             let Ok(s) = Stream::new() else { return };
             slot.insert(s);

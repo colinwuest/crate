@@ -15,8 +15,7 @@ async fn main() -> Result<()> {
         toml::from_str(&text).with_context(|| format!("in {}", path.display()))?
     } else {
         let config = Config::default();
-        std::fs::write(&path, toml::to_string_pretty(&config)?)
-            .with_context(|| format!("writing {}", path.display()))?;
+        acre_server::write_private(&path, toml::to_string_pretty(&config)?.as_bytes())?;
         println!("Wrote a starter configuration to {}", path.display());
         config
     };

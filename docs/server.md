@@ -86,5 +86,14 @@ still sounds good. Above 96 there is little left to gain.
 - `server.toml` holds the passwords as plain text. Protect the folder.
 - Everyone on the server sees each other's name, channel, chosen flag, ping and packet
   loss. Addresses are shown only in the server's own output.
-- Mission messages are relayed only if they are ACRE2's own kind and about their sender,
-  and senders that flood the server are cut off.
+- **Guessing passwords:** after five wrong ones, an address has to wait, about 20 seconds
+  for each further try. Channel passwords allow 20 at first. People behind the same router
+  share an address.
+- **Flooding:** an address can have ten connections waiting to get in. Whoever is in and
+  sends far too much is disconnected, and excess voice is dropped.
+- **Pretending to be someone else:** the server says who sent what, so nobody can speak or
+  act as another. Invisible characters are removed from names. Names are not accounts,
+  though: anyone with the password can call themselves anything that is not taken.
+- **Not covered:** someone who has the password can disturb by talking, and there is no way
+  to ban them other than changing it. Attacks that fill the server's line have to be
+  stopped by its hosting provider.
