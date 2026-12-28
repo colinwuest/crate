@@ -102,6 +102,8 @@ pub struct State {
     /// Lasting problems by area ("game", "microphone", ...), shown until resolved.
     pub problems: BTreeMap<&'static str, String>,
     pub notices: VecDeque<String>,
+    /// What the user should know now, and since when they can see it.
+    pub warning: Option<(String, Instant)>,
     streams: HashMap<u16, Stream>,
     /// "Stopped talking" messages held until the talker's last words have played.
     stopping: HashMap<u16, (String, Instant)>,
@@ -145,6 +147,7 @@ impl State {
             input_speech: 0.0,
             problems,
             notices: VecDeque::new(),
+            warning: None,
             streams: HashMap::new(),
             stopping: HashMap::new(),
             game: None,
@@ -159,6 +162,12 @@ impl State {
 
     pub fn shared(self) -> Shared {
         Arc::new(Mutex::new(self))
+    }
+
+    /// For what is not to be seen elsewhere, and matters.
+    pub fn warn(&mut self, text: impl Into<String>) {
+        self.notice(text);
+        self.warning = self.notices.back().map(|n| (n.clone(), Instant::now()));
     }
 
     pub fn notice(&mut self, text: impl Into<String>) {
@@ -301,7 +310,7 @@ impl State {
                 self.join(id, password);
             }
             Some(_) => {}
-            None => self.notice("This voice server has no channel for the mission (none with \"ACRE\" in its name)."),
+            None => self.warn("This voice server has no channel for the mission (none with \"ACRE\" in its name)."),
         }
     }
 
@@ -455,7 +464,7 @@ impl State {
                 }
             }
             ToClient::Plugin { from, text } => self.on_peer_message(from, text),
-            ToClient::Notice(text) => self.notice(text),
+            ToClient::Notice(text) => self.warn(text),
             ToClient::Bitrate(bits) => self.voice_bitrate = bits.min(i32::MAX as u32) as i32,
             ToClient::Welcome { .. } | ToClient::Refused(_) => {}
         }

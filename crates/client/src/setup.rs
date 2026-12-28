@@ -1,6 +1,7 @@
 //! What someone sees who installs or removes CRATE.
 
 use crate::install::{self, Places};
+use crate::theme;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -9,6 +10,13 @@ use std::time::{Duration, Instant};
 pub fn icon() -> egui::IconData {
     let (size, rgba) = crate::country::picture(include_bytes!("../assets/icon.png")).expect("built in");
     egui::IconData { rgba, width: size[0] as u32, height: size[1] as u32 }
+}
+
+pub fn logo(ctx: &egui::Context) -> egui::TextureHandle {
+    let icon = icon();
+    let size = [icon.width as usize, icon.height as usize];
+    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+    ctx.load_texture("logo", image, egui::TextureOptions::LINEAR)
 }
 
 pub fn uninstall(quiet: bool) -> eframe::Result {
@@ -66,6 +74,9 @@ impl Window {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        if !theme::ready(ui.ctx()) {
+            return;
+        }
         // Long enough to see what is going on.
         if self.error.is_none() && self.since.elapsed() > Duration::from_millis(1200) {
             let started = match self.result.try_recv() {
@@ -79,19 +90,14 @@ impl Window {
                 None => {}
             }
         }
-        let logo = self.logo.get_or_insert_with(|| {
-            let icon = icon();
-            let size = [icon.width as usize, icon.height as usize];
-            let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
-            ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR)
-        });
+        let logo = self.logo.get_or_insert_with(|| logo(ui.ctx()));
         let logo = egui::load::SizedTexture::new(logo.id(), [112.0, 112.0]);
         egui::CentralPanel::default().show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(38.0);
                 ui.image(logo);
                 ui.add_space(14.0);
-                ui.heading("CRATE");
+                ui.label(egui::RichText::new("CRATE").font(theme::strong(22.0)));
                 ui.add_space(10.0);
                 if let Some(error) = &self.error {
                     ui.label(format!("Could not install: {error}"));
@@ -101,7 +107,7 @@ impl Window {
                 } else {
                     ui.weak("Installing…");
                     ui.add_space(6.0);
-                    ui.spinner();
+                    ui.add(egui::Spinner::new().size(24.0).color(theme::look(ui).accent));
                 }
             });
         });

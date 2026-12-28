@@ -44,10 +44,10 @@ fn main() -> eframe::Result {
     }
     let mut state = State::new(config, Some(path));
     if let Some(t) = trouble {
-        state.notice(t);
+        state.warn(t);
     }
     if let Some(t) = update_trouble {
-        state.notice(t);
+        state.warn(t);
     }
     let state = state.shared();
     audio::start(state.clone());

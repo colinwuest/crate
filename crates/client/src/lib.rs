@@ -22,6 +22,8 @@ pub mod state;
 pub mod stats;
 pub mod test_voice;
 #[cfg(windows)]
+pub mod theme;
+#[cfg(windows)]
 pub mod update;
 #[cfg(windows)]
 pub mod window;

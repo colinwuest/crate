@@ -34,7 +34,7 @@ do nothing: it is installed the next time you start CRATE. It never restarts by 
 and not at all while Arma is connected. Only versions signed by CRATE's author are
 accepted.
 
-To stop this, turn off *Install automatically* in Settings. CRATE then does not contact
+To stop this, turn off *Install updates automatically* in Settings. CRATE then does not contact
 GitHub at all.
 
 To remove CRATE, use *Installed apps* in Windows' settings. Your own settings are kept in
@@ -45,19 +45,24 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
 <img src="images/in-game.png" width="400" alt="The main window during a mission">
 
 - Below the server's name: time connected, ping and packet loss. Point at it for details.
-- **Channels:** double-click one to join it.
-- **People:** the dot turns green while someone talks. Right-click a name to change how
+- **Channels:** double-click one to join it, or press **Join** when the pointer is on it.
+  The number is how many people are there.
+- **People:** the line turns green while someone talks. Right-click a name to change how
   loud that person is for you.
 - **Flag:** the country set in that person's Windows. It is not worked out from the
   internet address. Choose another, or none, in Settings.
 - **Signal bars:** that person's own packet loss over the last half minute, or up to five
   minutes for people who say little. Point at them for the numbers.
+- **Ping:** next to the bars, how long that person's voice takes to the server and back.
 
   | Bars | Lost of what they hear (in) | Lost of what they send (out) |
   | --- | --- | --- |
   | Green | below 1% | and below 0.1% |
   | Yellow | below 5% | and below 0.5% |
   | Red | 5% or more | or 0.5% or more |
+
+The window is light or dark as chosen in Windows' settings, under *Personalisation*,
+*Colours*.
 
 ## Settings
 
@@ -67,13 +72,13 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
 | --- | --- |
 | Microphone, Speakers | "Windows default" follows Windows when you change devices |
 | Voice volume | How loud everything is for you |
-| Mic volume | "Automatic" brings your voice to the same loudness as everyone else's before it is sent. It takes about a second of speech to settle. Without it you get a slider |
-| Noise | Removes background noise such as fans and keyboards |
-| Activation | Push to talk, or voice activation with adjustable sensitivity |
+| Automatic volume | Brings your voice to the same loudness as everyone else's before it is sent. It takes about a second of speech to settle. Without it you get a slider, *Mic volume* |
+| Remove background noise | Such as fans and keyboards |
+| Talking | Push to talk, or voice activation with adjustable sensitivity |
 | Mute mic key, Mute sound key | Work while Arma is in front |
 | Flag | What others see next to your name |
-| Updates | Look for new versions and install them, see above |
-| In game | Move to the mission's channel when Arma connects, and back when it ends |
+| Install updates automatically | Look for new versions and install them, see above |
+| Move to the ACRE channel when Arma connects | And back when it ends |
 
 ACRE2's own options in Arma for global and premix volume apply too. Its option for
 switching channels has no effect; the setting here decides.

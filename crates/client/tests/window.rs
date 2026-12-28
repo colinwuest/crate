@@ -157,15 +157,19 @@ fn an_evening() {
     ann.type_into("Your name", "Ann");
     ann.type_into("Server", &server.to_string());
     ann.click("Connect when started");
-    ann.click("Connect");
+    ann.window.get_by_label("Server").focus();
+    ann.look();
+    ann.window.key_press(egui::Key::Enter);
+    ann.look();
     ann.wait_for("Our server");
     for text in ["Lobby", "ACRE", "Staff (password)", "Ann", "Bob", "Cat", "in game", "mic off", "sound off"] {
         ann.wait_for(text);
     }
-    assert!(ann.sees("First connection to") && ann.sees("Connected 0:0") && ann.sees("Loss 0.0% out"));
+    assert!(!ann.sees("First connection to") && ann.sees("Connected 0:0") && ann.sees("Loss 0.0% out"));
     assert!(ann.config().connect_on_start && ann.config().known_servers.len() == 1);
 
-    // Flags are to the left of the names, signals to the right.
+    assert_eq!(ann.window.query_all_by_label("25 ms").count(), 3);
+    // Flags are to the left of the names, signals at the right edge.
     ann.window.run_steps(20);
     for (name, country, grade) in [
         ("Bob", "Norway", "Good connection"),
@@ -175,7 +179,7 @@ fn an_evening() {
         let place = ann.window.get_by_label(name).rect();
         ann.hover(place.left_center() - egui::vec2(12.0, 0.0));
         assert!(ann.sees(country), "{country}");
-        ann.hover(place.right_center() + egui::vec2(12.0, 0.0));
+        ann.hover(egui::pos2(379.0, place.center().y));
         assert!(ann.sees(grade) && ann.sees("Ping 25 ms"), "{grade}");
     }
     let statistics = ann.window.get_by_label_contains("Connected 0:").rect().center();
@@ -238,12 +242,20 @@ fn an_evening() {
     ann.look();
     ann.click("Join");
     ann.wait_for("Wrong password for channel");
+    ann.click("OK");
+    assert!(!ann.sees("Wrong password for channel"));
     ann.double_click("Staff (password)");
     ann.window.event(egui::Event::Text("secret".into()));
     ann.look();
     ann.window.key_press(egui::Key::Enter);
     ann.look();
     arrive(&mut ann, 2);
+
+    // The other way to change channels.
+    let lobby = ann.window.get_by_label("Lobby").rect().center();
+    ann.hover(lobby);
+    ann.click("Join");
+    arrive(&mut ann, 0);
 
     ann.click("Mute mic");
     ann.click("Mute sound");
@@ -267,16 +279,16 @@ fn every_setting() {
     assert_eq!(ann.config().microphone, None);
 
     for (label, value) in [
-        ("Automatic", (|c| c.automatic_gain) as fn(&Config) -> bool),
+        ("Automatic volume", (|c| c.automatic_gain) as fn(&Config) -> bool),
         ("Remove background noise", |c| c.noise_suppression),
         ("Move to the ACRE channel when Arma connects", |c| c.follow_game),
-        ("Install automatically", |c| c.automatic_updates),
+        ("Install updates automatically", |c| c.automatic_updates),
     ] {
         assert!(value(&ann.config()), "{label}");
         ann.click(label);
         assert!(!value(&ann.config()), "{label}");
     }
-    // Voice, microphone.
+    // Speakers, microphone.
     let sliders: Vec<_> =
         ann.window.get_all_by_role(egui::accesskit::Role::Slider).map(|s| s.rect().left_center()).collect();
     assert_eq!(sliders.len(), 2);

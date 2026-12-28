@@ -64,6 +64,14 @@ It was 96 % on a PC. The build on GitHub has no sound card and no graphics, so i
 for 90 %. What is left is mostly unusual sound formats, message boxes, and what
 happens when Windows itself refuses something.
 
+### Looking at the window
+
+    cargo run -p acre-client --example scene -- main dark
+
+shows the window with an invented server and players in it, without Arma or a sound device.
+Others are `settings`, `login`, `connecting`, `trouble` and `setup`, each `light` or `dark`.
+With a file name at the end it saves a picture, as for those in `docs/images`.
+
 ### Many players
 
 `crates/dummy/examples/load.rs` fills a running server with imitation players, some of

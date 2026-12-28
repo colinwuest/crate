@@ -5,16 +5,13 @@ use crate::country::{self, Shown};
 use crate::net::{Network, IDENTITY_CHANGED};
 use crate::state::{Link, Shared};
 use crate::stats::Report;
+use crate::theme::{self, big_button, card, look, switch, Icon};
 use crate::update::{self, Progress};
 use crate::{audio, keys};
 use acre_proto::{Channel, Country, Grade, Person, Quality, User};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, pos2, vec2, Align, Color32, FontId, Layout, Rect, RichText, Role, Sense, WidgetInfo};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-
-const GREEN: Color32 = Color32::from_rgb(96, 200, 110);
-const YELLOW: Color32 = Color32::from_rgb(222, 178, 32);
-const RED: Color32 = Color32::from_rgb(230, 100, 90);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Key {
@@ -36,6 +33,7 @@ pub struct App {
     /// Microphones, speakers.
     devices: [Vec<(String, String)>; 2],
     flags: Option<egui::TextureHandle>,
+    logo: Option<egui::TextureHandle>,
 }
 
 /// Somebody in the list, and whether they are talking.
@@ -62,7 +60,7 @@ struct View {
     retry_in: Option<u64>,
     drops: u32,
     problems: Vec<(&'static str, String)>,
-    notices: Vec<String>,
+    warning: Option<String>,
 }
 
 impl App {
@@ -78,6 +76,7 @@ impl App {
             password_for: None,
             devices: Default::default(),
             flags: None,
+            logo: None,
         }
     }
 
@@ -106,149 +105,224 @@ impl App {
             retry_in: s.retry_at.map(|t| t.saturating_duration_since(Instant::now()).as_secs() + 1),
             drops: s.drops,
             problems: s.problems.iter().map(|(k, v)| (*k, v.clone())).collect(),
-            notices: s.notices.iter().rev().take(50).rev().cloned().collect(),
+            warning: s.warning.as_ref().filter(|w| w.1.elapsed() < WARNING).map(|w| w.0.clone()),
         };
         (s.config.clone(), view)
     }
 
-    fn connection(&mut self, ui: &mut egui::Ui, c: &mut Config, v: &View) {
-        ui.add_space(6.0);
+    /// What is above everything else, if there is anything to say.
+    fn top(&mut self, ui: &mut egui::Ui, c: &mut Config, v: &View) {
+        let look = look(ui);
         if let Some((_, server, ..)) = &v.online {
             ui.horizontal(|ui| {
-                ui.heading(server);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Disconnect").clicked() {
                         self.network.disconnect();
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(theme::heading(server)).truncate());
+                    });
                 });
             });
             if let Some(r) = v.report {
                 statistics(ui, &r, v.drops);
             }
-        } else if v.offline {
-            egui::Grid::new("login").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                let field = |ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, hide: bool| {
-                    let l = ui.label(label);
-                    ui.add(
-                        egui::TextEdit::singleline(text).hint_text(hint).password(hide).desired_width(f32::INFINITY),
-                    )
-                    .labelled_by(l.id);
-                    ui.end_row();
-                };
-                field(ui, "Your name", &mut c.name, "", false);
-                field(ui, "Server", &mut c.server, "voice.example.org", false);
-                field(ui, "Password", &mut c.password, "", true);
-            });
-            ui.horizontal(|ui| {
-                let ready = !c.name.trim().is_empty() && !c.server.trim().is_empty();
-                if ui.add_enabled(ready, egui::Button::new("Connect")).clicked() {
-                    self.store(c);
-                    self.network.connect();
-                }
-                ui.checkbox(&mut c.connect_on_start, "Connect when started");
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(match (v.retry_in, v.drops) {
-                    (Some(s), 1..) => format!("Connection lost. Reconnecting in {s} s…"),
-                    (Some(s), 0) => format!("No connection yet. Trying again in {s} s…"),
-                    (None, 1..) => format!("Reconnecting to {}…", c.server),
-                    (None, 0) => format!("Connecting to {}…", c.server),
-                });
-                if v.retry_in.is_some() && ui.button("Now").clicked() {
-                    self.network.connect();
-                }
-                if ui.button("Cancel").clicked() {
-                    self.network.disconnect();
-                }
-            });
         }
         let update = self.update.lock().clone();
         if let Progress::Ready(version) = update {
-            ui.horizontal(|ui| {
-                ui.colored_label(GREEN, format!("CRATE {version} is ready"));
-                let button = ui.add_enabled(!v.in_game, egui::Button::new("Restart now"));
-                let button = button.on_hover_text("Otherwise it is installed at the next start");
-                if button.on_disabled_hover_text("Not while Arma is connected").clicked() {
-                    self.store(c);
-                    match update::apply_and_restart(&self.program, !v.offline) {
-                        Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(e) => *self.update.lock() = Progress::Failed(format!("{e:#}")),
+            card(ui, Some(look.green), |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(look.green, format!("CRATE {version} is ready"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let button = ui.add_enabled(!v.in_game, egui::Button::new("Restart now"));
+                        let button = button.on_hover_text("Otherwise it is installed at the next start");
+                        if button.on_disabled_hover_text("Not while Arma is connected").clicked() {
+                            self.store(c);
+                            match update::apply_and_restart(&self.program, !v.offline) {
+                                Ok(_) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                                Err(e) => *self.update.lock() = Progress::Failed(format!("{e:#}")),
+                            }
+                        }
+                    });
+                });
+            });
+        }
+        if let Some(warning) = &v.warning {
+            card(ui, Some(look.yellow), |ui| {
+                ui.horizontal(|ui| {
+                    let room = ui.available_width() - 56.0;
+                    ui.vertical(|ui| {
+                        ui.set_width(room);
+                        ui.add(egui::Label::new(RichText::new(warning).color(look.yellow)).wrap());
+                    });
+                    if ui.button("OK").clicked() {
+                        self.state.lock().warning = None;
                     }
-                }
+                });
             });
         }
         for (area, problem) in &v.problems {
-            ui.colored_label(RED, format!("{}{}: {problem}", area[..1].to_uppercase(), &area[1..]));
-            if problem == IDENTITY_CHANGED && ui.button("Trust the new identity").clicked() {
-                self.state.lock().config.known_servers.remove(&c.server.trim().to_lowercase());
+            card(ui, Some(look.red), |ui| {
+                ui.colored_label(look.red, format!("{}{}: {problem}", area[..1].to_uppercase(), &area[1..]));
+                if problem == IDENTITY_CHANGED && ui.button("Trust the new identity").clicked() {
+                    self.state.lock().config.known_servers.remove(&c.server.trim().to_lowercase());
+                    self.network.connect();
+                }
+            });
+        }
+    }
+
+    fn logo(&mut self, ui: &mut egui::Ui, size: f32) {
+        let logo = self.logo.get_or_insert_with(|| crate::setup::logo(ui.ctx()));
+        ui.image(egui::load::SizedTexture::new(logo.id(), [size, size]));
+    }
+
+    fn login(&mut self, ui: &mut egui::Ui, c: &mut Config) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(14.0);
+            self.logo(ui, 72.0);
+            ui.label(RichText::new("CRATE").font(theme::strong(22.0)));
+            ui.add_space(6.0);
+        });
+        card(ui, None, |ui| {
+            let field = |ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str, hide: bool| {
+                let l = ui.label(label);
+                let edit = egui::TextEdit::singleline(text).hint_text(hint).password(hide);
+                let edit = ui.add(edit.desired_width(f32::INFINITY).margin(vec2(10.0, 7.0))).labelled_by(l.id);
+                ui.add_space(4.0);
+                edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            };
+            let mut enter = field(ui, "Your name", &mut c.name, "", false);
+            enter |= field(ui, "Server", &mut c.server, "voice.example.org", false);
+            enter |= field(ui, "Password", &mut c.password, "", true);
+            switch(ui, &mut c.connect_on_start, "Connect when started");
+            ui.add_space(4.0);
+            let ready = !c.name.trim().is_empty() && !c.server.trim().is_empty();
+            let button = theme::primary(ui, "Connect").min_size(vec2(ui.available_width(), 38.0));
+            let clicked = ui.vertical_centered(|ui| ui.add_enabled(ready, button).clicked()).inner;
+            if clicked || (enter && ready) {
+                self.store(c);
                 self.network.connect();
             }
-        }
-        ui.add_space(4.0);
+        });
+    }
+
+    fn connecting(&mut self, ui: &mut egui::Ui, c: &Config, v: &View) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(14.0);
+            self.logo(ui, 72.0);
+            ui.add_space(12.0);
+            ui.label(match (v.retry_in, v.drops) {
+                (Some(s), 1..) => format!("Connection lost. Reconnecting in {s} s…"),
+                (Some(s), 0) => format!("No connection yet. Trying again in {s} s…"),
+                (None, 1..) => format!("Reconnecting to {}…", c.server),
+                (None, 0) => format!("Connecting to {}…", c.server),
+            });
+            ui.add_space(6.0);
+            ui.add(egui::Spinner::new().size(24.0).color(look(ui).accent));
+            ui.add_space(10.0);
+            let wide = vec2(140.0, 34.0);
+            if v.retry_in.is_some() && ui.add(theme::primary(ui, "Now").min_size(wide)).clicked() {
+                self.network.connect();
+            }
+            if ui.add(egui::Button::new("Cancel").min_size(wide)).clicked() {
+                self.network.disconnect();
+            }
+        });
     }
 
     fn channels(&mut self, ui: &mut egui::Ui, c: &mut Config, v: &View) {
         let Some((me, _, channels, users)) = &v.online else { return };
         let here = users.iter().find(|r| r.user.id == *me).map(|r| r.user.channel);
         for channel in channels {
-            let name = format!("{}{}", channel.name, if channel.locked { " (password)" } else { "" });
-            let row = ui
-                .selectable_label(here == Some(channel.id), RichText::new(name).strong())
-                .on_hover_text("Double-click to join");
-            if row.double_clicked() && here != Some(channel.id) {
-                if channel.locked {
-                    self.password_for = Some((channel.clone(), String::new()));
-                } else {
-                    self.state.lock().join(channel.id, String::new());
-                }
-            }
             let mut people: Vec<_> = users.iter().filter(|r| r.user.channel == channel.id).collect();
             people.sort_by_key(|r| r.user.name.to_lowercase());
-            for Row { user, talking, person } in people {
-                ui.horizontal(|ui| {
-                    ui.add_space(18.0);
-                    let color = if *talking { GREEN } else { ui.visuals().weak_text_color() };
-                    let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), if *talking { 5.0 } else { 3.0 }, color);
-                    if let Some(country) = person.and_then(|p| p.country) {
-                        self.flag(ui, country);
+            let look = look(ui);
+            let frame = egui::Frame::new().fill(look.card).stroke((1.0, look.line)).corner_radius(10).inner_margin(4);
+            frame.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if channel_name(ui, channel, here == Some(channel.id), people.len()) {
+                    if channel.locked {
+                        self.password_for = Some((channel.clone(), String::new()));
+                    } else {
+                        self.state.lock().join(channel.id, String::new());
                     }
-                    let mut name = RichText::new(&user.name);
-                    if user.id == *me {
-                        name = name.strong();
-                    }
-                    let label = ui.add(egui::Label::new(name).selectable(false).sense(egui::Sense::click()));
-                    if user.id != *me {
-                        label.on_hover_text("Right-click for volume").context_menu(|ui| {
-                            let mut volume = c.people.get(&user.name).copied().unwrap_or(1.0);
-                            ui.label(format!("Volume of {}", user.name));
-                            if ui.add(percent(&mut volume, 3.0)).changed() {
-                                c.people.insert(user.name.clone(), volume);
-                            }
-                            if ui.button("Reset").clicked() {
-                                c.people.remove(&user.name);
-                                ui.close();
-                            }
-                        });
-                    }
-                    if let Some(quality) = person.and_then(|p| p.quality) {
-                        signal(ui, &quality);
-                    }
-                    if c.people.get(&user.name) == Some(&0.0) {
-                        ui.weak("silenced by you");
-                    }
-                    if user.status.in_game {
-                        ui.weak("in game");
-                    }
-                    if user.status.sound_muted {
-                        ui.weak("sound off");
-                    } else if user.status.microphone_muted {
-                        ui.weak("mic off");
-                    }
-                });
+                }
+                for row in people {
+                    self.person(ui, c, row, row.user.id == *me);
+                }
+            });
+        }
+    }
+
+    fn person(&mut self, ui: &mut egui::Ui, c: &mut Config, row: &Row, me: bool) {
+        let Row { user, talking, person } = row;
+        let look = look(ui);
+        let (rect, whole) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        if *talking {
+            ui.painter().rect_filled(rect, 6.0, look.card.lerp_to_gamma(look.green, 0.16));
+        } else if whole.contains_pointer() && !me {
+            ui.painter().rect_filled(rect, 6.0, look.raised);
+        }
+        let inside = rect.shrink2(vec2(10.0, 0.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inside).layout(Layout::right_to_left(Align::Center)), |ui| {
+            // From the right, so that the signals are below each other.
+            match person.and_then(|p| p.quality) {
+                Some(quality) => {
+                    signal(ui, &quality);
+                    // As wide for all, so that they are below each other.
+                    let (place, ping) = ui.allocate_exact_size(vec2(PING, 16.0), Sense::hover());
+                    let text = if quality.ping_ms == 0 { "<1 ms".into() } else { format!("{} ms", quality.ping_ms) };
+                    ping.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+                    let (at, font) = (place.right_center(), FontId::proportional(13.0));
+                    ui.painter().text(at, egui::Align2::RIGHT_CENTER, &text, font, look.weak);
+                }
+                None => ui.add_space(SIGNAL.x + PING + ui.spacing().item_spacing.x),
             }
+            if user.status.sound_muted {
+                ui.weak("sound off");
+            } else if user.status.microphone_muted {
+                ui.weak("mic off");
+            }
+            if user.status.in_game {
+                ui.weak("in game");
+            }
+            if c.people.get(&user.name) == Some(&0.0) {
+                ui.colored_label(look.yellow, "silenced by you");
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                let (size, color) = if *talking { (5.0, look.green) } else { (3.0, look.weak) };
+                ui.painter().circle_filled(dot.center(), size, color);
+                match person.and_then(|p| p.country) {
+                    Some(country) => self.flag(ui, country),
+                    None => drop(ui.allocate_exact_size(FLAG, Sense::hover())),
+                }
+                let mut name = RichText::new(&user.name);
+                if me || *talking {
+                    name = name.font(theme::strong(14.0));
+                }
+                let label = ui.add(egui::Label::new(name).selectable(false).truncate());
+                if !me {
+                    label.on_hover_text("Right-click for volume");
+                }
+            });
+        });
+        if !me {
+            whole.context_menu(|ui| {
+                let mut volume = c.people.get(&user.name).copied().unwrap_or(1.0);
+                ui.label(format!("Volume of {}", user.name));
+                if ui.add(percent(&mut volume, 3.0)).changed() {
+                    c.people.insert(user.name.clone(), volume);
+                }
+                if ui.button("Reset").clicked() {
+                    c.people.remove(&user.name);
+                    ui.close();
+                }
+            });
         }
     }
 
@@ -268,123 +342,111 @@ impl App {
         let part = egui::Rect::from_min_size(corner.to_pos2(), egui::vec2(w, h)).shrink(0.5);
         let all = sheet.resolution_vec2();
         let uv = egui::Rect::from_min_max((part.min.to_vec2() / all).to_pos2(), (part.max.to_vec2() / all).to_pos2());
-        let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 12.0), egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(FLAG, Sense::hover());
         ui.painter().image(sheet.id(), rect, uv, Color32::WHITE);
-        // White flags need an edge on a white window.
+        // White flags need an edge on a white window, dark ones on a dark one.
         ui.painter().rect_stroke(
             rect,
             1.0,
-            egui::Stroke::new(1.0, Color32::from_black_alpha(50)),
+            egui::Stroke::new(1.0, Color32::from_gray(128).gamma_multiply(0.5)),
             egui::StrokeKind::Inside,
         );
         response.on_hover_text(name);
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, c: &Config, v: &View) {
-        ui.add_space(6.0);
-        if c.activation == Activation::PushToTalk && c.talk_key.is_none() {
-            ui.colored_label(RED, "No push-to-talk key yet: choose one in Settings.");
+    /// Opens the settings or closes them.
+    pub fn toggle_settings(&mut self) {
+        self.settings_open = !self.settings_open;
+        self.choosing = None;
+        if self.settings_open {
+            self.devices = [audio::devices(true), audio::devices(false)];
         }
-        ui.horizontal(|ui| {
-            let (mut mic, mut sound) = (v.microphone_muted, v.sound_muted);
-            let a = ui.toggle_value(&mut mic, if v.microphone_muted { "Mic is off" } else { "Mute mic" }).changed();
-            let b = ui.toggle_value(&mut sound, if v.sound_muted { "Sound is off" } else { "Mute sound" }).changed();
-            if a || b {
-                self.state.lock().set_muted(mic, sound);
-            }
-            if ui.button("Settings").clicked() {
-                self.settings_open = !self.settings_open;
-                self.devices = [audio::devices(true), audio::devices(false)];
-            }
-        });
+    }
+
+    fn controls(&mut self, ui: &mut egui::Ui, c: &Config, v: &View) {
+        let look = look(ui);
+        if c.activation == Activation::PushToTalk && c.talk_key.is_none() {
+            ui.colored_label(look.red, "No push-to-talk key yet: choose one in Settings.");
+        }
         ui.horizontal(|ui| {
             use acre_core::Speaking::*;
             let (color, text) = match (v.transmitting, v.speaking_as) {
-                (true, Some(Radio)) => (GREEN, "Talking on the radio"),
-                (true, Some(Intercom)) => (GREEN, "Talking on the intercom"),
-                (true, Some(Zeus | God)) => (GREEN, "Talking as Zeus"),
-                (true, _) => (GREEN, "Talking"),
-                _ => (ui.visuals().weak_text_color(), "Not talking"),
+                (true, Some(Radio)) => (look.green, "Talking on the radio"),
+                (true, Some(Intercom)) => (look.green, "Talking on the intercom"),
+                (true, Some(Zeus | God)) => (look.green, "Talking as Zeus"),
+                (true, _) => (look.green, "Talking"),
+                _ => (look.weak, "Not talking"),
             };
-            ui.colored_label(color, text);
-            ui.separator();
+            theme::sign(ui, color, text);
+            ui.add_space(8.0);
             if v.in_game {
-                ui.colored_label(GREEN, "Arma connected");
+                theme::sign(ui, look.green, "Arma connected");
                 if let Some(version) = v.mod_version {
                     ui.weak(format!("ACRE2 {version}"));
                 }
             } else {
-                ui.weak("Waiting for Arma");
+                theme::sign(ui, look.weak, "Waiting for Arma");
             }
         });
-        egui::ScrollArea::vertical().max_height(72.0).auto_shrink([false, true]).stick_to_bottom(true).show(ui, |ui| {
-            v.notices.iter().for_each(|n| {
-                ui.weak(n);
-            });
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+            let (mic, sound) = (v.microphone_muted, v.sound_muted);
+            let off = |muted: bool| muted.then_some(look.red);
+            let text = if mic { "Mic is off" } else { "Mute mic" };
+            let a = big_button(ui, width, Icon::Microphone, mic, text, off(mic)).clicked();
+            let text = if sound { "Sound is off" } else { "Mute sound" };
+            let b = big_button(ui, width, Icon::Sound, sound, text, off(sound)).clicked();
+            if a || b {
+                self.state.lock().set_muted(mic != a, sound != b);
+            }
+            let open = self.settings_open.then_some(ui.visuals().text_color());
+            if big_button(ui, width, Icon::Settings, false, "Settings", open).clicked() {
+                self.toggle_settings();
+            }
         });
-        ui.add_space(4.0);
     }
 
     fn settings(&mut self, ui: &mut egui::Ui, c: &mut Config, v: &View) {
-        egui::Grid::new("settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            for (i, (label, choice)) in
-                [("Microphone", &mut c.microphone), ("Speakers", &mut c.speakers)].into_iter().enumerate()
-            {
-                ui.label(label);
-                let name = |id: &Option<String>| match id {
-                    None => "Windows default".to_owned(),
-                    Some(id) => self.devices[i]
-                        .iter()
-                        .find(|d| d.0 == *id)
-                        .map_or("Unplugged (using default)".into(), |d| d.1.clone()),
-                };
-                egui::ComboBox::from_id_salt(label).width(230.0).truncate().selected_text(name(choice)).show_ui(
-                    ui,
-                    |ui| {
-                        ui.selectable_value(choice, None, "Windows default");
-                        for (id, name) in &self.devices[i] {
-                            ui.selectable_value(choice, Some(id.clone()), name);
-                        }
-                    },
-                );
-                ui.end_row();
-            }
-            ui.label("Voice volume");
-            ui.add(percent(&mut c.volume, 2.0));
-            ui.end_row();
-            ui.label("Mic volume");
-            ui.checkbox(&mut c.automatic_gain, "Automatic")
-                .on_hover_text("Brings your voice to the same loudness as everyone else's");
-            ui.end_row();
-            if !c.automatic_gain {
-                ui.label("");
-                ui.add(percent(&mut c.microphone_gain, 4.0));
-                ui.end_row();
-            }
-            ui.label("Mic level");
-            let db = 20.0 * v.level.max(1e-5).log10();
-            ui.add(egui::ProgressBar::new(((db + 60.0) / 60.0).clamp(0.0, 1.0)).desired_width(200.0));
-            ui.end_row();
-            ui.label("Noise");
-            ui.checkbox(&mut c.noise_suppression, "Remove background noise");
-            ui.end_row();
-            ui.label("Activation");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut c.activation, Activation::PushToTalk, "Push to talk");
-                ui.selectable_value(&mut c.activation, Activation::Voice, "Voice activation");
+        let look = look(ui);
+        section(ui, "Sound", |ui| {
+            self.device(ui, "Speakers", 1, &mut c.speakers);
+            line(ui, "Voice volume", |ui| slider(ui, &mut c.volume, 2.0));
+        });
+        section(ui, "Microphone", |ui| {
+            self.device(ui, "Microphone", 0, &mut c.microphone);
+            line(ui, "Mic level", |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(WIDE, 6.0), Sense::hover());
+                let share = ((20.0 * v.level.max(1e-5).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+                ui.painter().rect_filled(rect, 3.0, look.raised);
+                let part = Rect::from_min_size(rect.min, vec2(rect.width() * share, rect.height()));
+                ui.painter().rect_filled(part, 3.0, look.green);
             });
-            ui.end_row();
+            switch(ui, &mut c.automatic_gain, "Automatic volume")
+                .on_hover_text("Brings your voice to the same loudness as everyone else's");
+            if !c.automatic_gain {
+                line(ui, "Mic volume", |ui| slider(ui, &mut c.microphone_gain, 4.0));
+            }
+            switch(ui, &mut c.noise_suppression, "Remove background noise");
+        });
+        section(ui, "Talking", |ui| {
+            ui.horizontal(|ui| {
+                let size = vec2((ui.available_width() - ui.spacing().item_spacing.x) / 2.0, 32.0);
+                for (way, text) in [(Activation::PushToTalk, "Push to talk"), (Activation::Voice, "Voice activation")] {
+                    let button = egui::Button::selectable(c.activation == way, text).frame_when_inactive(true);
+                    if ui.add(button.min_size(size)).clicked() {
+                        c.activation = way;
+                    }
+                }
+            });
             if c.activation == Activation::Voice {
-                ui.label("Sensitivity");
-                ui.horizontal(|ui| {
+                line(ui, "Sensitivity", |ui| {
                     let mut ease = 1.0 - c.voice_threshold;
                     ui.add(egui::Slider::new(&mut ease, 0.02..=0.95).show_value(false));
                     c.voice_threshold = 1.0 - ease;
                     if v.speech >= c.voice_threshold {
-                        ui.colored_label(GREEN, "Hears speech");
+                        ui.colored_label(look.green, "Hears speech");
                     }
                 });
-                ui.end_row();
             }
             for (label, key) in [
                 ("Push-to-talk key", Key::Talk),
@@ -396,69 +458,89 @@ impl App {
                     Key::MuteMicrophone => &mut c.mute_microphone_key,
                     Key::MuteSound => &mut c.mute_sound_key,
                 };
-                ui.label(label);
-                ui.horizontal(|ui| {
-                    if self.choosing == Some(key) {
-                        ui.label("Press a key, or Esc to cancel");
-                        if let Some(k) = (self.pressed)() {
-                            const ESCAPE: u16 = 0x1b;
-                            if k != ESCAPE {
-                                *slot = Some(k);
-                            }
-                            self.choosing = None;
-                        }
-                    } else {
-                        if ui.button(slot.map_or("Choose…".to_owned(), keys::name)).clicked() {
-                            self.choosing = Some(key);
-                        }
-                        if slot.is_some() && ui.button("Clear").clicked() {
-                            *slot = None;
-                        }
-                    }
-                });
-                ui.end_row();
+                line(ui, label, |ui| self.key(ui, key, slot));
             }
-            ui.label("Flag");
-            ui.horizontal(|ui| {
-                if let Some(country) = c.country.country() {
-                    self.flag(ui, country);
-                }
-                let named = |country: Option<Country>| country.and_then(country::find).map_or("not set", |f| f.1);
-                let windows = format!("As in Windows ({})", named(country::region()));
-                let text = match &c.country {
-                    Shown::Windows => windows.clone(),
-                    Shown::Nothing => "None".into(),
-                    chosen => named(chosen.country()).into(),
-                };
-                egui::ComboBox::from_id_salt("flag").width(210.0).truncate().selected_text(text).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut c.country, Shown::Windows, windows);
-                    ui.selectable_value(&mut c.country, Shown::Nothing, "None");
-                    for (code, name) in country::all() {
-                        ui.selectable_value(&mut c.country, Shown::Chosen(code.into()), name);
-                    }
-                });
-            });
-            ui.end_row();
-            ui.label("In game");
-            ui.checkbox(&mut c.follow_game, "Move to the ACRE channel when Arma connects");
-            ui.end_row();
-            ui.label("Updates");
-            ui.checkbox(&mut c.automatic_updates, "Install automatically")
-                .on_hover_text("Asks GitHub for new versions every few hours. Never restarts by itself");
-            ui.end_row();
-            ui.label("");
-            let version = format!("CRATE {}", acre_update::CURRENT);
-            match &*self.update.lock() {
-                Progress::Latest => ui.weak(format!("{version}, the latest version")),
-                Progress::Downloading(new) => ui.weak(format!("{version}. Downloading {new}…")),
-                Progress::Ready(new) => ui.weak(format!("{version}. {new} is ready")),
-                Progress::Failed(e) => ui.weak(format!("{version}. No update: {e}")),
-                Progress::Unknown => ui.weak(version),
-            };
-            ui.end_row();
+            ui.label(
+                RichText::new(
+                    "Direct speech in game uses the push-to-talk key too. Radio keys are set in Arma, as before.",
+                )
+                .small()
+                .weak(),
+            );
         });
-        ui.add_space(4.0);
-        ui.weak("Direct speech in game uses the push-to-talk key above. Radio keys are set in Arma, as before.");
+        section(ui, "General", |ui| {
+            line(ui, "Flag", |ui| self.country(ui, c));
+            switch(ui, &mut c.follow_game, "Move to the ACRE channel when Arma connects");
+            switch(ui, &mut c.automatic_updates, "Install updates automatically")
+                .on_hover_text("Asks GitHub for new versions every few hours. Never restarts by itself");
+            let version = format!("CRATE {}", acre_update::CURRENT);
+            let text = match &*self.update.lock() {
+                Progress::Latest => format!("{version}, the latest version"),
+                Progress::Downloading(new) => format!("{version}. Downloading {new}…"),
+                Progress::Ready(new) => format!("{version}. {new} is ready"),
+                Progress::Failed(e) => format!("{version}. No update: {e}"),
+                Progress::Unknown => version,
+            };
+            ui.label(RichText::new(text).small().weak());
+        });
+    }
+
+    fn device(&self, ui: &mut egui::Ui, label: &str, kind: usize, choice: &mut Option<String>) {
+        let devices = &self.devices[kind];
+        let now = match choice {
+            None => "Windows default",
+            Some(id) => devices.iter().find(|d| d.0 == *id).map_or("Unplugged (using default)", |d| &d.1),
+        };
+        line(ui, label, |ui| {
+            egui::ComboBox::from_id_salt(label).width(WIDE).truncate().selected_text(now).show_ui(ui, |ui| {
+                ui.selectable_value(choice, None, "Windows default");
+                for (id, name) in devices {
+                    ui.selectable_value(choice, Some(id.clone()), name);
+                }
+            });
+        });
+    }
+
+    fn key(&mut self, ui: &mut egui::Ui, key: Key, slot: &mut Option<u16>) {
+        if self.choosing == Some(key) {
+            ui.colored_label(look(ui).yellow, "Press a key, or Esc to cancel");
+            if let Some(k) = (self.pressed)() {
+                const ESCAPE: u16 = 0x1b;
+                if k != ESCAPE {
+                    *slot = Some(k);
+                }
+                self.choosing = None;
+            }
+            return;
+        }
+        // From the right.
+        let clear = slot.is_some() && ui.button("Clear").clicked();
+        if ui.button(slot.map_or("Choose…".to_owned(), keys::name)).clicked() {
+            self.choosing = Some(key);
+        }
+        if clear {
+            *slot = None;
+        }
+    }
+
+    fn country(&mut self, ui: &mut egui::Ui, c: &mut Config) {
+        let named = |country: Option<Country>| country.and_then(country::find).map_or("not set", |f| f.1);
+        let windows = format!("As in Windows ({})", named(country::region()));
+        let text = match &c.country {
+            Shown::Windows => windows.clone(),
+            Shown::Nothing => "None".into(),
+            chosen => named(chosen.country()).into(),
+        };
+        egui::ComboBox::from_id_salt("flag").width(WIDE).truncate().selected_text(text).show_ui(ui, |ui| {
+            ui.selectable_value(&mut c.country, Shown::Windows, windows);
+            ui.selectable_value(&mut c.country, Shown::Nothing, "None");
+            for (code, name) in country::all() {
+                ui.selectable_value(&mut c.country, Shown::Chosen(code.into()), name);
+            }
+        });
+        if let Some(country) = c.country.country() {
+            self.flag(ui, country);
+        }
     }
 
     /// Writes back edits, leaving alone what the game or network may have changed meanwhile.
@@ -474,21 +556,88 @@ impl App {
     }
 }
 
+const FLAG: egui::Vec2 = vec2(18.0, 13.5);
+const SIGNAL: egui::Vec2 = vec2(13.0, 11.0);
+const PING: f32 = 46.0;
+/// How long one stays, unless closed.
+const WARNING: Duration = Duration::from_secs(20);
+/// Of what there is to choose from in the settings.
+const WIDE: f32 = 210.0;
+
+fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    card(ui, None, |ui| {
+        ui.label(RichText::new(title).font(theme::strong(15.0)));
+        add(ui);
+    });
+}
+
+/// What it is on the left, its value on the right.
+fn line(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.with_layout(Layout::right_to_left(Align::Center), add);
+    });
+}
+
+/// Whether someone wants to go there.
+fn channel_name(ui: &mut egui::Ui, channel: &Channel, here: bool, people: usize) -> bool {
+    let look = look(ui);
+    let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    let name = format!("{}{}", channel.name, if channel.locked { " (password)" } else { "" });
+    row.widget_info(|| WidgetInfo::selected(Role::Button, true, here, &name));
+    let mut join = false;
+    let p = ui.painter();
+    if here {
+        p.rect_filled(rect, 6.0, look.card.lerp_to_gamma(look.accent, 0.22));
+    } else if row.contains_pointer() {
+        p.rect_filled(rect, 6.0, look.raised);
+    }
+    let middle = rect.center().y;
+    let count = p.text(
+        pos2(rect.right() - 10.0, middle),
+        egui::Align2::RIGHT_CENTER,
+        if people > 0 { people.to_string() } else { String::new() },
+        FontId::proportional(13.0),
+        look.weak,
+    );
+    let room = count.left() - rect.left() - 90.0;
+    let text = p.layout_no_wrap(channel.name.clone(), theme::strong(14.0), look.text);
+    let end = rect.left() + 10.0 + text.size().x.min(room);
+    let clip = Rect::from_min_max(rect.min, pos2(end, rect.bottom()));
+    p.with_clip_rect(clip.intersect(ui.clip_rect())).galley(
+        pos2(rect.left() + 10.0, middle - text.size().y / 2.0),
+        text,
+        look.text,
+    );
+    if channel.locked {
+        theme::icon(p, Icon::Lock, pos2(end + 14.0, middle - 1.0), look.weak, false);
+    }
+    if !here && row.contains_pointer() {
+        let place = Rect::from_min_max(
+            pos2(count.left() - 58.0, rect.top() + 3.0),
+            pos2(count.left() - 8.0, rect.bottom() - 3.0),
+        );
+        join = ui.put(place, egui::Button::new(RichText::new("Join").small())).clicked();
+    }
+    (join || row.on_hover_text("Double-click to join").double_clicked()) && !here
+}
+
 /// Bars as on a phone, so that it does not take telling colours apart.
 fn signal(ui: &mut egui::Ui, q: &Quality) {
+    let look = look(ui);
     let (bars, color, word) = match q.grade() {
-        Grade::Good => (3, GREEN, "Good connection"),
-        Grade::Fair => (2, YELLOW, "Some packet loss"),
-        Grade::Poor => (1, Color32::from_rgb(214, 40, 34), "Bad connection"),
+        Grade::Good => (3, look.green, "Good connection"),
+        Grade::Fair => (2, look.yellow, "Some packet loss"),
+        Grade::Poor => (1, look.red, "Bad connection"),
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(13.0, 11.0), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(SIGNAL, Sense::hover());
     for i in 0..3 {
         let left = rect.left() + i as f32 * 4.5;
         let bar = egui::Rect::from_min_max(
             egui::pos2(left, rect.bottom() - 5.0 - 3.0 * i as f32),
             egui::pos2(left + 3.0, rect.bottom()),
         );
-        let color = if i < bars { color } else { color.gamma_multiply(0.45) };
+        let color = if i < bars { color } else { color.gamma_multiply(0.3) };
         ui.painter().rect_filled(bar, 1.0, color);
     }
     response.on_hover_ui(|ui| {
@@ -500,12 +649,13 @@ fn signal(ui: &mut egui::Ui, q: &Quality) {
 }
 
 fn statistics(ui: &mut egui::Ui, r: &Report, drops: u32) {
-    const AMBER: Color32 = Color32::from_rgb(200, 130, 30);
     let part = |ui: &mut egui::Ui, text: String, bad: bool| {
-        let color = if bad { AMBER } else { ui.visuals().weak_text_color() };
-        ui.colored_label(color, text);
+        let look = look(ui);
+        ui.label(RichText::new(text).size(13.0).color(if bad { look.yellow } else { look.weak }));
     };
     let row = ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        ui.spacing_mut().interact_size.y = 18.0;
         let s = r.connected.as_secs();
         let time = if s >= 3600 {
             format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -513,10 +663,8 @@ fn statistics(ui: &mut egui::Ui, r: &Report, drops: u32) {
             format!("{}:{:02}", s / 60, s % 60)
         };
         part(ui, format!("Connected {time}"), false);
-        ui.separator();
         let ping = r.ping.as_secs_f32() * 1000.0;
         part(ui, if ping < 1.0 { "Ping <1 ms".into() } else { format!("Ping {ping:.0} ms") }, ping > 150.0);
-        ui.separator();
         let incoming = r.loss_in.map_or("–".into(), |l| format!("{:.1}%", l * 100.0));
         let worst = r.loss_out.max(r.loss_in.unwrap_or(0.0));
         part(ui, format!("Loss {:.1}% out, {incoming} in", r.loss_out * 100.0), worst > 0.03);
@@ -532,6 +680,15 @@ fn statistics(ui: &mut egui::Ui, r: &Report, drops: u32) {
     });
 }
 
+/// As wide as the lists above and below it.
+fn slider(ui: &mut egui::Ui, value: &mut f32, max: f32) {
+    let size = vec2(WIDE, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().slider_width = WIDE - 66.0;
+        ui.add(percent(value, max));
+    });
+}
+
 fn percent(value: &mut f32, max: f32) -> egui::Slider<'_> {
     egui::Slider::new(value, 0.0..=max)
         .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
@@ -540,37 +697,57 @@ fn percent(value: &mut f32, max: f32) -> egui::Slider<'_> {
 
 impl App {
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        if !theme::ready(ui.ctx()) {
+            return;
+        }
         let (before, view) = self.view();
         let mut config = before.clone();
-        egui::Panel::top("connection").show(ui, |ui| self.connection(ui, &mut config, &view));
-        egui::Panel::bottom("controls").show(ui, |ui| self.controls(ui, &before, &view));
-        egui::CentralPanel::default().show(ui, |ui| {
+        let space = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(12, 10));
+        let ready = matches!(&*self.update.lock(), Progress::Ready(_));
+        if view.online.is_some() || ready || view.warning.is_some() || !view.problems.is_empty() {
+            let panel = egui::Panel::top("top")
+                .frame(egui::Frame { inner_margin: egui::Margin { bottom: 0, ..space.inner_margin }, ..space })
+                .show_separator_line(false);
+            panel.show(ui, |ui| self.top(ui, &mut config, &view));
+        }
+        let panel = egui::Panel::bottom("controls").frame(space.fill(look(ui).card)).show_separator_line(false);
+        panel.show(ui, |ui| self.controls(ui, &before, &view));
+        egui::CentralPanel::default().frame(space).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 if self.settings_open {
                     ui.horizontal(|ui| {
-                        ui.heading("Settings");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(theme::heading("Settings"));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button("Done").clicked() {
-                                self.settings_open = false;
-                                self.choosing = None;
+                                self.toggle_settings();
                             }
                         });
                     });
                     self.settings(ui, &mut config, &view);
-                } else {
+                } else if view.online.is_some() {
                     self.channels(ui, &mut config, &view);
+                } else if view.offline {
+                    self.login(ui, &mut config);
+                } else {
+                    self.connecting(ui, &before, &view);
                 }
             });
         });
         if let Some((channel, mut password)) = self.password_for.take() {
             let mut keep = true;
             egui::Modal::new(egui::Id::unique("password")).show(ui.ctx(), |ui| {
-                ui.label(format!("Password for {}", channel.name));
-                let field = ui.add(egui::TextEdit::singleline(&mut password).password(true));
+                ui.set_width(240.0);
+                ui.label(RichText::new(format!("Password for {}", channel.name)).font(theme::strong(15.0)));
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut password)
+                        .password(true)
+                        .desired_width(f32::INFINITY)
+                        .margin(vec2(10.0, 7.0)),
+                );
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 field.request_focus();
                 ui.horizontal(|ui| {
-                    if ui.button("Join").clicked() || enter {
+                    if ui.add(theme::primary(ui, "Join")).clicked() || enter {
                         self.state.lock().join(channel.id, password.clone());
                         keep = false;
                     }

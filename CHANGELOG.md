@@ -2,6 +2,9 @@
 
 ## 0.1.1
 
+- A new look, light or dark as in Windows' settings: channels as cards, everybody's state in
+  one column, settings in groups. Everybody's ping is next to their name. A **Join** button appears on channels under the pointer
+  (double-clicking still works), and Enter connects.
 - Clearer voices: Opus now runs in its full-band mode at 64 kbit/s. Servers can choose the
   rate with `voice_kbps`.
 - Security: passwords can no longer be guessed quickly, one address cannot block the
