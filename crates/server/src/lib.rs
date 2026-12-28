@@ -1,9 +1,10 @@
 //! The voice server: channels, presence, and relaying voice and ACRE messages.
 
 mod congestion;
+pub mod update;
 
 use acre_proto::*;
-use acre_update::{Source, Version, RELEASES};
+use acre_update::{Source, Version};
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
@@ -28,8 +29,10 @@ pub struct Config {
     /// Needed to connect; empty for an open server.
     pub password: String,
     pub max_users: usize,
-    /// Say so when there is a new version. Nothing is installed by itself.
+    /// Ask GitHub for new versions. Without this nothing is installed either.
     pub check_for_updates: bool,
+    /// Install them when nobody is in a mission. If not, only say so.
+    pub automatic_updates: bool,
     /// Bandwidth of one voice, 24 to 160 kbit/s.
     pub voice_kbps: u32,
     /// If not, everyone has to push to talk.
@@ -54,6 +57,7 @@ impl Default for Config {
             password: String::new(),
             max_users: 128,
             check_for_updates: true,
+            automatic_updates: true,
             voice_kbps: 64,
             voice_activation: true,
             channels: vec![channel("Lobby"), channel("ACRE")],
@@ -108,7 +112,7 @@ pub fn update_news(source: &Source, known: &mut Version) -> Option<String> {
     match source.newer(*known) {
         Ok(Some(release)) => {
             *known = release.version().unwrap_or(*known);
-            Some(format!("CRATE {} is available: {RELEASES}/latest", release.version))
+            Some(format!("CRATE {} is available. To install it: crate-server --update", release.version))
         }
         Ok(None) => None,
         Err(e) => Some(format!("Could not look for updates: {e:#}")),
@@ -239,6 +243,11 @@ impl Server {
         Ok(self.endpoint.local_addr()?)
     }
 
+    /// To keep an eye on it while it serves.
+    pub fn watch(&self) -> Watch {
+        Watch(self.shared.clone())
+    }
+
     /// Runs until `stop` completes, then says goodbye to everyone.
     pub async fn serve(self, stop: impl Future<Output = ()>) {
         tokio::select! {
@@ -277,6 +286,33 @@ impl Server {
                 }
             });
         }
+    }
+}
+
+pub struct Watch(Arc<Shared>);
+
+impl Watch {
+    /// Whether somebody is, or is about to be. Missions use channels with ACRE in their
+    /// name, or one with exactly the name they ask for; so whoever is in the game counts too.
+    fn in_a_mission(&self) -> bool {
+        let channels = &self.0.config.channels;
+        let for_missions = |c: u16| channels.get(c as usize).is_some_and(|c| c.name.contains("ACRE"));
+        self.0.peers.read().0.values().any(|p| p.user.status.in_game || for_missions(p.user.channel))
+    }
+
+    /// Completes once nobody has been for that long.
+    async fn quiet_for(&self, time: Duration) {
+        let mut since = Instant::now();
+        while since.elapsed() < time {
+            tokio::time::sleep(time / 100).await;
+            if self.in_a_mission() {
+                since = Instant::now();
+            }
+        }
+    }
+
+    fn tell_everyone(&self, text: &str) {
+        Shared::everyone(&self.0.peers.read().0, &ToClient::Notice(text.into()));
     }
 }
 

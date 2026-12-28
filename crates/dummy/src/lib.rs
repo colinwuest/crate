@@ -10,7 +10,7 @@ use rustls::{crypto::CryptoProvider, DigitallySignedStruct, SignatureScheme};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Nothing here is worth protecting.
@@ -140,6 +140,11 @@ pub fn greeting(name: &str, password: &str, level: u8) -> Vec<u8> {
 
 /// A stand-in for GitHub on this computer: serves files by path, and returns its address.
 pub fn site(files: BTreeMap<String, Vec<u8>>) -> String {
+    changing_site(Arc::new(Mutex::new(files)))
+}
+
+/// Of which the files can be replaced.
+pub fn changing_site(files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -153,6 +158,7 @@ pub fn site(files: BTreeMap<String, Vec<u8>>) -> String {
                 line.clear();
             }
             let path = request.split(' ').nth(1).unwrap();
+            let files = files.lock().unwrap();
             let (status, body) = files.get(path).map_or(("404 Not Found", &b""[..]), |b| ("200 OK", b));
             let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
             let _ = stream.write_all(&[head.as_bytes(), body].concat());
@@ -163,7 +169,14 @@ pub fn site(files: BTreeMap<String, Vec<u8>>) -> String {
 
 /// Signs with a key made up on the spot. Returns the signature and the public key.
 pub fn sign(text: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (sign, key) = signer();
+    (sign(text), key)
+}
+
+/// The same for several texts.
+pub fn signer() -> (impl Fn(&[u8]) -> Vec<u8>, Vec<u8>) {
     let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
     let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
-    (key.sign(text).as_ref().to_vec(), key.public_key().as_ref().to_vec())
+    let public = key.public_key().as_ref().to_vec();
+    (move |text: &[u8]| key.sign(text).as_ref().to_vec(), public)
 }

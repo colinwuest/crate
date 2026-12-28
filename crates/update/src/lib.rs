@@ -16,6 +16,14 @@ use std::time::Duration;
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 /// The client, which installs itself.
 pub const SETUP: &str = "CRATE-Setup.exe";
+/// The bare server for this kind of computer, if there is one.
+pub const SERVER: Option<&str> = if cfg!(all(windows, target_arch = "x86_64")) {
+    Some("crate-server-windows.exe")
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    Some("crate-server-linux")
+} else {
+    None
+};
 pub const RELEASES: &str = "https://github.com/colinwuest/crate/releases";
 /// Its other half signs releases, and is a secret of the repository.
 const KEY: &str = "7c3786878579ae74c1970442ade3e6fa64f0f0fe32a088fcde8ebc0e380d6cee";

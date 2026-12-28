@@ -29,7 +29,8 @@ name = "Example Group"       # shown to players
 listen = "0.0.0.0:9990"      # use "[::]:9990" for IPv6
 password = "choose one"
 max_users = 128
-check_for_updates = true     # only says so; see below
+check_for_updates = true     # look for new versions; see "Updating"
+automatic_updates = true     # and install them when nobody is in a mission
 voice_kbps = 64              # quality of voices, 24 to 160; see "Bandwidth"
 voice_activation = true      # false: everyone has to use push to talk
 
@@ -63,12 +64,35 @@ With one channel called `ACRE`, everything goes there.
 
 ## Updating
 
-The server looks for a new version once a day and says so in its output. It does not
-install anything, because restarting it cuts everyone off for a moment. To update, stop it,
-replace the program, and start it again. Clients reconnect by themselves. Keep
-`server.toml` and the two `.der` files.
+The server keeps itself up to date. It looks for a new version when it starts and every
+four hours, downloads it, and tries out whether it runs and understands `server.toml`. It
+then waits until, for five minutes, **nobody was in a channel with ACRE in its name and
+nobody was connected to Arma**, replaces its own program and starts again. People in other
+channels are told, and their clients reconnect by themselves. Only versions signed by
+CRATE's author are installed, and never older ones.
 
-Clients and servers of different versions work together, so there is no hurry.
+People who stay in the ACRE channel after a mission hold the update up. To update at a
+moment of your choice:
+
+    crate-server --update
+
+This installs the latest version at once, but the server has to be restarted to use it.
+
+- With `automatic_updates = false` the server only says that there is a new version.
+- With `check_for_updates = false` it does not contact GitHub at all.
+- The server needs permission to write to the folder its program is in. If it cannot
+  update, it says why in its output, and goes on.
+- Its process stays the same, so systemd and other service managers notice nothing. On
+  Windows this is because the first program stays and starts the new one, so after an
+  update there are two called `crate-server`. A file ending in `.old` may remain until the
+  next start.
+- Ready-made servers exist for 64-bit Windows and Linux on x86. Elsewhere, build the new
+  version yourself.
+
+**CRATE 0.1.0 cannot do any of this yet.** Update it once by hand: stop it, replace the
+program, and start it again. Keep `server.toml` and the two `.der` files.
+
+Clients and servers of different versions work together.
 
 ## Bandwidth
 

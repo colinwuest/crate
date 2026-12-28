@@ -139,9 +139,10 @@ Before opening a pull request:
        git tag v0.2.0
        git push origin v0.2.0
 
-The workflow tests, builds, signs and publishes. **Within hours every running client
-downloads the release**, so a broken one has to be followed by a higher version; clients
-never go back.
+The workflow tests, builds, signs and publishes. **Within hours every running client and
+server downloads the release**, so a broken one has to be followed by a higher version;
+they never go back. Servers use the bare programs, `crate-server-windows.exe` and
+`crate-server-linux`; the packages next to them are for people.
 
 Releases are signed with the repository secret `UPDATE_KEY`, an Ed25519 private key in PEM
 form. Its public half is in `crates/update/src/lib.rs`. GitHub does not show secrets again,

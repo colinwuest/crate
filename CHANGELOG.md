@@ -8,6 +8,9 @@
 - Clearer voices: Opus now runs in its full-band mode at 64 kbit/s. Servers can choose the
   rate with `voice_kbps`.
 - Servers can allow only push to talk, with `voice_activation = false`.
+- Servers update themselves when nobody is in a mission. `automatic_updates = false` turns
+  that off, and `crate-server --update` does it by hand. **Servers running 0.1.0 have to be
+  replaced by hand once.**
 - Security: passwords can no longer be guessed quickly, one address cannot block the
   server's door, flooding cuts off only the one who does it, and names cannot contain
   invisible characters. The client ignores voices of people it was not told about, limits
