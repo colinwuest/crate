@@ -2,6 +2,7 @@ use acre_server::update::{current, restart, restarted, title, Updater};
 use acre_server::{update_news, Config, Identity, Server};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -11,13 +12,13 @@ const USAGE: &str = "usage: crate-server [folder]            runs the server
 
 The folder is where server.toml and the server's identity are; if not given, the current one.";
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let (mut task, mut folder) = (None, None);
     for argument in std::env::args_os().skip(1) {
         match argument.to_str() {
             Some("--help" | "-h") => {
                 println!("{USAGE}");
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             Some(a @ ("--update" | "--check")) if task.is_none() => task = Some(a.to_owned()),
             Some(a) if a.starts_with('-') => bail!("{a} is not known.\n\n{USAGE}"),
@@ -32,11 +33,11 @@ fn main() -> Result<()> {
             if folder.join("server.toml").exists() {
                 Config::load_or_create(&folder)?;
             }
-            Ok(())
         }
-        Some(_) => update(&folder),
-        None => run(&folder),
+        Some(_) => update(&folder)?,
+        None => return run(&folder),
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn update(folder: &Path) -> Result<()> {
@@ -51,7 +52,7 @@ fn update(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-fn run(folder: &Path) -> Result<()> {
+fn run(folder: &Path) -> Result<ExitCode> {
     std::fs::create_dir_all(folder).with_context(|| format!("creating {}", folder.display()))?;
     let config = Config::load_or_create(folder)?;
     if config.password.is_empty() {
@@ -65,7 +66,7 @@ fn run(folder: &Path) -> Result<()> {
     runtime.shutdown_timeout(Duration::from_secs(2));
     match updater {
         Some(updater) if updated => restart(&updater.program),
-        _ => Ok(()),
+        _ => Ok(ExitCode::SUCCESS),
     }
 }
 

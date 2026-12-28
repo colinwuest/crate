@@ -180,6 +180,29 @@ async fn updates_itself_once_the_mission_is_over() {
 }
 
 #[test]
+fn says_what_it_does_not_install() {
+    let place = Place::new("says");
+    // One line of what it says, after which it is stopped.
+    let said = |settings: &str, what: &str| {
+        let settings = format!("listen = \"127.0.0.1:0\"\npassword = \"x\"\n{settings}");
+        std::fs::write(place.folder.join("server.toml"), settings).unwrap();
+        let mut child = start_with(place.command().arg(&place.folder));
+        // Stays open until the end, as the server still says goodbye.
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+        let line = lines.find(|l| l.contains(what));
+        stop(&child);
+        assert!(child.wait().unwrap().success());
+        line.unwrap_or_else(|| panic!("never said {what}"))
+    };
+    let before = std::fs::read(&place.program).unwrap();
+    place.offer("999.0.0", b"no program".to_vec());
+    said("automatic_updates = false", "CRATE 999.0.0 is available");
+    said("", "Could not update: CRATE 999.0.0 does not run here");
+    assert_eq!(std::fs::read(&place.program).unwrap(), before);
+    place.leave();
+}
+
+#[test]
 fn updates_by_hand() {
     let place = Place::new("by-hand");
     let before = std::fs::read(&place.program).unwrap();

@@ -4,7 +4,7 @@ use crate::Watch;
 use acre_update::{Source, Version, SERVER};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -185,7 +185,7 @@ pub fn restarted() -> bool {
 /// Becomes the new program, under the same process id: whatever watches over the
 /// server does not even notice.
 #[cfg(unix)]
-pub fn restart(program: &Path) -> Result<()> {
+pub fn restart(program: &Path) -> Result<ExitCode> {
     use std::os::unix::process::CommandExt;
     Err(Command::new(program).args(std::env::args_os().skip(1)).env(RESTARTED, "1").exec())
         .with_context(|| format!("starting {}", program.display()))
@@ -195,13 +195,13 @@ pub fn restart(program: &Path) -> Result<()> {
 /// new one, and starts the next if that is replaced in turn. So a console or a service
 /// manager keeps its process.
 #[cfg(windows)]
-pub fn restart(program: &Path) -> Result<()> {
+pub fn restart(program: &Path) -> Result<ExitCode> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::{Console::*, JobObjects::*};
     /// Tells the first program to start the next.
-    const AGAIN: i32 = 75;
+    const AGAIN: u8 = 75;
     if restarted() {
-        std::process::exit(AGAIN);
+        return Ok(ExitCode::from(AGAIN));
     }
     unsafe extern "system" fn leave_it_to_the_other(event: u32) -> windows_sys::core::BOOL {
         if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
@@ -225,9 +225,9 @@ pub fn restart(program: &Path) -> Result<()> {
         command.args(std::env::args_os().skip(1)).env(RESTARTED, "1");
         let mut child = command.spawn().with_context(|| format!("starting {}", program.display()))?;
         unsafe { AssignProcessToJobObject(job, child.as_raw_handle()) };
-        let code = child.wait()?.code().unwrap_or(1);
-        if code != AGAIN {
-            std::process::exit(code);
+        let end = child.wait()?;
+        if end.code() != Some(AGAIN.into()) {
+            return Ok(if end.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
     }
 }
