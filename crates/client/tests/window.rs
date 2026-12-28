@@ -535,7 +535,8 @@ fn installs_starts_and_removes_itself() {
     };
     // As by a double-click: this shows a window, and starts what it has installed.
     // Computers without graphics, such as those that build releases, cannot show it.
-    let graphics = run(&setup, &[]).wait().unwrap().success();
+    let mut first = run(&setup, &[]);
+    let graphics = first.wait().unwrap().success();
     if !graphics {
         println!("without a window");
         assert!(run(&setup, &["--quiet"]).wait().unwrap().success());
@@ -545,7 +546,8 @@ fn installs_starts_and_removes_itself() {
     let settings = root.join("settings/crate-voice");
     std::fs::create_dir_all(&settings).unwrap();
     std::fs::write(settings.join("config.toml"), "server = \"127.0.0.1:1\"\nname = \"Ann\"").unwrap();
-    let mut second = run(&program, &["--after", "4", "--connect"]);
+    // One that has ended, so that there is nothing to wait for.
+    let mut second = run(&program, &["--after", &first.id().to_string(), "--connect"]);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(second.try_wait().unwrap().is_none(), graphics, "it is running");
 
