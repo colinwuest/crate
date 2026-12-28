@@ -38,7 +38,17 @@ impl Version {
         parts.try_into().ok().map(Self)
     }
 
+    /// Of the running program.
     pub fn current() -> Self {
+        // Tests write another version behind the end of the program.
+        #[cfg(debug_assertions)]
+        {
+            let program = std::env::current_exe().and_then(std::fs::read).unwrap_or_default();
+            let end = String::from_utf8_lossy(&program[program.len().saturating_sub(20)..]).into_owned();
+            if let Some(version) = end.split_once("VERSION=").and_then(|(_, v)| Self::parse(v)) {
+                return version;
+            }
+        }
         Self::parse(CURRENT).expect("the workspace has a plain version")
     }
 }
@@ -90,6 +100,19 @@ impl Default for Source {
 }
 
 impl Source {
+    /// Where the running program looks. `None` for one that is being worked on, which
+    /// would replace itself with the last release; but tests bring releases of their own.
+    pub fn usual() -> Result<Option<Self>> {
+        #[cfg(debug_assertions)]
+        {
+            let Ok(releases) = std::env::var("CRATE_RELEASES") else { return Ok(None) };
+            let key = std::fs::read(std::env::var("CRATE_RELEASES_KEY")?)?;
+            Ok(Some(Self { releases, key }))
+        }
+        #[cfg(not(debug_assertions))]
+        Ok(Some(Self::default()))
+    }
+
     /// The latest release, if it is newer than `than`.
     pub fn newer(&self, than: Version) -> Result<Option<Release>> {
         let fetch = |name: &str| -> Result<Vec<u8>> {

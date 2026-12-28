@@ -39,12 +39,14 @@ pub struct Report {
     pub loss_in: Option<f32>,
 }
 
-impl Stats {
-    pub fn new() -> Self {
+impl Default for Stats {
+    fn default() -> Self {
         let now = Instant::now();
         Self { since: now, sampled: now, samples: VecDeque::from([Totals::default()]), ping: Duration::ZERO }
     }
+}
 
+impl Stats {
     pub fn is_due(&self) -> bool {
         self.sampled.elapsed() >= Duration::from_secs(1)
     }
@@ -94,19 +96,20 @@ impl Stats {
     }
 }
 
-impl Default for Stats {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_long_evening_takes_no_more_memory() {
+        let mut s = Stats::default();
+        (0..1000).for_each(|sent| s.sample(Totals { sent, ..Totals::default() }, Duration::ZERO));
+        assert_eq!((s.samples.len(), s.samples[0].sent), (LONGEST + 1, 1000 - LONGEST as u64 - 1));
+    }
+
+    #[test]
     fn loss_covers_only_the_recent_past() {
-        let mut s = Stats::new();
+        let mut s = Stats::default();
         assert_eq!((s.report().loss_out, s.report().loss_in), (0.0, None));
         let ping = Duration::from_millis(20);
         s.sample(Totals { sent: 100, sent_lost: 10, heard: 75, heard_lost: 25 }, ping);
@@ -119,7 +122,7 @@ mod tests {
 
     #[test]
     fn quality_is_fair_to_the_quiet() {
-        let mut s = Stats::new();
+        let mut s = Stats::default();
         assert_eq!(s.quality(), Quality { ping_ms: 0, loss_out: 0, loss_in: None });
         // One keep-alive every other second, one of which got lost.
         (0..60).for_each(|i| {

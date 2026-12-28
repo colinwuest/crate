@@ -95,7 +95,7 @@ pub fn install(places: &Places, source: &Path) -> Result<()> {
     for (path, arguments, description) in &places.shortcuts() {
         // Who has deleted the one on the desktop does not want it back.
         if first || !path.starts_with(&places.desktop) {
-            shortcut(path, &program, arguments, description).with_context(|| format!("creating {}", path.display()))?;
+            shortcut(path, places, arguments, description).with_context(|| format!("creating {}", path.display()))?;
         }
     }
     register(places)
@@ -187,17 +187,15 @@ pub fn same(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
-fn shortcut(path: &Path, program: &Path, arguments: &str, description: &str) -> Result<()> {
+fn shortcut(path: &Path, places: &Places, arguments: &str, description: &str) -> Result<()> {
     let text = |s: &OsStr| HSTRING::from(s);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-        link.SetPath(&text(program.as_os_str()))?;
+        link.SetPath(&text(places.program().as_os_str()))?;
         link.SetArguments(&HSTRING::from(arguments))?;
         link.SetDescription(&HSTRING::from(description))?;
-        if let Some(folder) = program.parent() {
-            link.SetWorkingDirectory(&text(folder.as_os_str()))?;
-        }
+        link.SetWorkingDirectory(&text(places.folder.as_os_str()))?;
         link.cast::<IPersistFile>()?.Save(&text(path.as_os_str()), true)?;
     }
     Ok(())
@@ -215,7 +213,7 @@ pub fn title(server: Option<&str>) -> String {
 const TITLE: &str = "^CRATE( - .+)?$";
 
 /// Asks windows of `program` to close, and waits a little for it.
-fn close_running(program: &Path) {
+pub fn close_running(program: &Path) {
     let ours = Regex::new(TITLE).expect("a valid constant");
     let mut processes = Vec::new();
     unsafe {
@@ -387,6 +385,7 @@ mod tests {
         std::fs::write(&program, "old").unwrap();
         assert!(replace(&program, &folder.join("missing")).is_err());
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old");
+        assert!(replace(&folder.join("nothing yet"), &folder.join("missing")).is_err());
         assert!(start(&folder.join("missing"), &[]).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -405,6 +404,9 @@ mod tests {
         child.kill().unwrap();
         wait_for(child.id(), Duration::from_secs(20));
         child.wait().unwrap();
+        // There is none with that number.
+        wait_for(u32::MAX, Duration::from_secs(20));
+        assert!(begin.elapsed() < Duration::from_secs(10));
         assert!(begin.elapsed() < Duration::from_secs(10));
         assert_eq!(program_of(0), None);
     }

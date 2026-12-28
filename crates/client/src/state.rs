@@ -122,19 +122,19 @@ pub struct State {
     mix: Vec<i16>,
 }
 
+/// What this PC cannot do.
+fn lacking(spatial_audio: bool) -> BTreeMap<&'static str, String> {
+    let text = "Windows' positional audio library is missing; direction and distance will not work.";
+    (!spatial_audio).then(|| ("3D audio", text.into())).into_iter().collect()
+}
+
 impl State {
     pub fn new(config: Config, config_path: Option<PathBuf>) -> Self {
         let mut engine = Engine::new(config.acre());
         if let Some(dir) = config_path.as_ref().and_then(|p| p.parent()) {
             engine.cache_sounds_in(dir.join("sounds"));
         }
-        let mut problems = BTreeMap::new();
-        if !engine.has_spatial_audio() {
-            problems.insert(
-                "3D audio",
-                "Windows' positional audio library is missing; direction and distance will not work.".into(),
-            );
-        }
+        let problems = lacking(engine.has_spatial_audio());
         Self {
             config,
             config_path,
@@ -374,7 +374,7 @@ impl State {
             users,
             outbox,
             connection,
-            stats: Stats::new(),
+            stats: Stats::default(),
             people: HashMap::new(),
             newer: level >= PEOPLE,
             told_country: None,
@@ -421,10 +421,9 @@ impl State {
     }
 
     fn retire(&mut self, id: u16) {
-        let score = self.streams.remove(&id).map_or((0, 0), |s| s.score());
-        if let Link::Online(o) = &mut self.link {
-            o.departed = (o.departed.0 + score.0, o.departed.1 + score.1);
-        }
+        let (Some(s), Link::Online(o)) = (self.streams.remove(&id), &mut self.link) else { return };
+        let score = s.score();
+        o.departed = (o.departed.0 + score.0, o.departed.1 + score.1);
     }
 
     fn forget(&mut self, id: u16) {
@@ -598,6 +597,17 @@ mod tests {
         let mut s = State::new(config, None);
         s.on_game_connected(game);
         (s, messages)
+    }
+
+    #[test]
+    fn alone_with_a_microphone() {
+        assert!(lacking(true).is_empty() && lacking(false).contains_key("3D audio"));
+        let mut s = State::new(Config { activation: Activation::Voice, ..Config::default() }, None);
+        assert!(!s.microphone_open(true), "nobody is there to hear it");
+        s.send_voice(&Voice { sequence: 1, last: true, opus: vec![1].into() });
+        s.on_peer_message(3, "ext_remoteStopSpeaking:3,2:3,".into());
+        // An answer for a game that has gone.
+        s.on_game_message("ping:");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, TextStyle};
 use egui::{Painter, Response, Role, Sense, Shape, Ui, Vec2, WidgetInfo};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Used by name, so that light and dark windows can each have a readable version.
@@ -78,7 +78,7 @@ pub fn ready(ctx: &egui::Context) -> bool {
         return true;
     }
     ctx.data_mut(|d| d.insert_temp(done, true));
-    ctx.set_fonts(fonts());
+    ctx.set_fonts(fonts(&PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("Fonts")));
     for (theme, look) in [(egui::Theme::Dark, DARK), (egui::Theme::Light, LIGHT)] {
         ctx.style_mut_of(theme, |style| dress(style, &look));
     }
@@ -87,9 +87,8 @@ pub fn ready(ctx: &egui::Context) -> bool {
 }
 
 /// Those of Windows if they are there, before the built-in ones.
-fn fonts() -> egui::FontDefinitions {
+fn fonts(folder: &Path) -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    let folder = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default()).join("Fonts");
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     for (family, file) in
         [(FontFamily::Proportional, "segoeui.ttf"), (FontFamily::Name("strong".into()), "seguisb.ttf")]
@@ -359,4 +358,20 @@ pub fn switch(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
     let x = egui::lerp(track.left() + 10.0..=track.right() - 10.0, share);
     ui.painter().circle_filled(pos2(x, track.center().y), 6.0, look.weak.lerp_to_gamma(look.on_accent, share));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn there_is_always_a_font() {
+        for folder in ["C:/Windows/Fonts", "no such folder"] {
+            let fonts = fonts(Path::new(folder));
+            for family in [FontFamily::Proportional, FontFamily::Name("strong".into())] {
+                let names = &fonts.families[&family];
+                assert!(!names.is_empty() && names.iter().all(|n| fonts.font_data.contains_key(n)), "{names:?}");
+            }
+        }
+    }
 }

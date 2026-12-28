@@ -20,12 +20,8 @@ impl<'a> Message<'a> {
         Some(Self { name, params })
     }
 
-    pub fn len(&self) -> usize {
+    pub fn count(&self) -> usize {
         self.params.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.params.is_empty()
     }
 
     pub fn str(&self, i: usize) -> &'a str {
@@ -97,10 +93,10 @@ mod tests {
     #[test]
     fn messages_split() {
         let m = Message::parse("getClientID:2:15,7656,\0junk").unwrap();
-        assert_eq!((m.name, m.str(0), m.str(1), m.len()), ("getClientID", "2:15", "7656", 2));
+        assert_eq!((m.name, m.str(0), m.str(1), m.count()), ("getClientID", "2:15", "7656", 2));
         assert_eq!(Message::parse("getPluginVersion:,").unwrap().str(0), "");
         assert!(Message::parse("no colon").is_none());
-        assert_eq!(Message::parse("ping:").unwrap().len(), 0);
+        assert_eq!(Message::parse("ping:").unwrap().count(), 0);
         let m = Message::parse("a1:x,,y,").unwrap();
         assert_eq!((m.str(1), m.str(2)), ("", "y"));
     }

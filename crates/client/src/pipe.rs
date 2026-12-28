@@ -69,16 +69,13 @@ impl Pipe {
     /// Whether a client is on the line; starts listening again if one hung up.
     fn poll_connected(&self) -> bool {
         unsafe {
-            if ConnectNamedPipe(self.0, std::ptr::null_mut()) != 0 {
-                return false; // now listening
-            }
-            match GetLastError() {
-                ERROR_PIPE_CONNECTED => true,
-                ERROR_NO_DATA => {
+            match (ConnectNamedPipe(self.0, std::ptr::null_mut()), GetLastError()) {
+                (0, ERROR_PIPE_CONNECTED) => true,
+                (0, ERROR_NO_DATA) => {
                     DisconnectNamedPipe(self.0);
                     false
                 }
-                _ => false,
+                _ => false, // listening
             }
         }
     }
@@ -187,13 +184,50 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use crate::state::State;
+    use std::io::{Read, Write};
+
+    fn open(name: &str) -> std::io::Result<std::fs::File> {
+        std::fs::File::options().read(true).write(true).open(name)
+    }
+
+    /// Like the game's extension, which never says goodbye.
+    #[test]
+    fn a_line_survives_whoever_is_on_it() {
+        let name = format!(r"\\.\pipe\acre_line_{}", std::process::id());
+        let pipe = Pipe::create(&name).unwrap();
+        assert!(!pipe.poll_connected());
+        // Gone before anybody noticed.
+        drop(open(&name).unwrap());
+        assert!(!pipe.poll_connected());
+        assert!(!pipe.poll_connected(), "it only listens again now");
+
+        let mut game = open(&name).unwrap();
+        assert!(pipe.poll_connected());
+        pipe.set_blocking(true);
+        assert!(pipe.write(&"x".repeat(GAME_LIMIT)), "left out, but no reason to hang up");
+        assert!(pipe.write("short"));
+        let mut buffer = [0; GAME_LIMIT];
+        assert_eq!(game.read(&mut buffer).unwrap(), 6);
+        // Longer than anything the game has to say.
+        std::thread::scope(|s| {
+            s.spawn(|| game.write_all(&vec![b'x'; MAX_MESSAGE + BUFFER]));
+            assert_eq!(pipe.read(), None);
+            pipe.hang_up();
+        });
+        assert_eq!(pipe.read(), None);
+        // What is still to be said is dropped with the line.
+        let (say, messages) = sync_channel(10);
+        ["a", "b"].iter().for_each(|m| say.send((*m).to_owned()).unwrap());
+        write_all(&pipe, messages);
+        assert!(say.send("c".into()).is_err());
+    }
 
     #[test]
     fn two_programs_cannot_both_serve_the_game() {
         assert!(Names::default().to_us.ends_with("acre_comm_pipe_toTS"));
         let name = |n: &str| format!(r"\\.\pipe\acre_twice_{}_{n}", std::process::id());
         let names = Names { from_us: name("from"), to_us: name("to") };
-        let _first = Pipe::create(&names.to_us).unwrap();
+        let first = Pipe::create(&names.to_us).unwrap();
         let state = State::new(Config::default(), None).shared();
         let stop = Arc::new(AtomicBool::new(false));
         let serving = start(state.clone(), names, stop.clone());
@@ -203,6 +237,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(state.lock().problems["game"].starts_with("Another program"));
+        // The other one ends.
+        drop(first);
+        while state.lock().problems.contains_key("game") {
+            assert!(begin.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
         stop.store(true, Ordering::Relaxed);
         serving.join().unwrap();
     }

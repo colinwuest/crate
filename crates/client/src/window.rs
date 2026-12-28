@@ -121,16 +121,14 @@ impl App {
     /// What is above everything else, if there is anything to say.
     fn top(&mut self, ui: &mut egui::Ui, c: &mut Config, v: &View) {
         let look = look(ui);
-        if v.online.is_some() {
+        if let Some(r) = &v.report {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::icon_button(ui, Icon::Leave, "Disconnect").clicked() {
                         self.network.disconnect();
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        if let Some(r) = v.report {
-                            statistics(ui, &r, v.drops);
-                        }
+                        statistics(ui, r, v.drops);
                     });
                 });
             });
@@ -685,12 +683,7 @@ fn statistics(ui: &mut egui::Ui, r: &Report, drops: u32) {
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         ui.spacing_mut().interact_size.y = 18.0;
-        let s = r.connected.as_secs();
-        let time = if s >= 3600 {
-            format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-        } else {
-            format!("{}:{:02}", s / 60, s % 60)
-        };
+        let time = clock(r.connected);
         part(ui, Icon::Clock, "Connected", time, false);
         let ping = r.ping.as_secs_f32() * 1000.0;
         let text = if ping < 1.0 { "<1 ms".into() } else { format!("{ping:.0} ms") };
@@ -807,5 +800,24 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.show(ui);
+    }
+}
+
+fn clock(time: Duration) -> String {
+    let s = time.as_secs();
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        hours => format!("{hours}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_in_hours_only_when_there_are_any() {
+        let shown = [5, 65, 3599, 3600, 90_061].map(|s| clock(Duration::from_secs(s)));
+        assert_eq!(shown, ["0:05", "1:05", "59:59", "1:00:00", "25:01:01"]);
     }
 }

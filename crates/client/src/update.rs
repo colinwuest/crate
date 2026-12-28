@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 const PREFIX: &str = "crate-update-";
 const INTERVAL: Duration = Duration::from_secs(4 * 3600);
+/// Tests cannot wait that long.
+const PAUSE: Duration = Duration::from_millis(if cfg!(debug_assertions) { 100 } else { 5000 });
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub enum Progress {
@@ -26,21 +28,18 @@ pub enum Progress {
 pub type Status = Arc<Mutex<Progress>>;
 
 /// Looks for updates every few hours, for as long as the settings allow it.
-pub fn start(state: Shared, program: PathBuf) -> Status {
+pub fn start(state: Shared, program: PathBuf, source: Option<Source>) -> Status {
     let status = Status::default();
     let shared = status.clone();
-    // What is being worked on would replace itself with the last release.
-    if cfg!(debug_assertions) {
-        return status;
-    }
+    let Some(source) = source else { return status };
     std::thread::spawn(move || {
         // The program we replaced may still be closing.
-        std::thread::sleep(Duration::from_secs(5));
+        std::thread::sleep(PAUSE);
         install::remove_leftovers(&program);
         let mut last = None;
         loop {
-            look(&state, &Source::default(), &program, &mut last, &shared);
-            std::thread::sleep(Duration::from_secs(5));
+            look(&state, &source, &program, &mut last, &shared);
+            std::thread::sleep(PAUSE);
         }
     });
     status
@@ -128,6 +127,7 @@ mod tests {
             names.sort();
             names
         };
+        assert_eq!(pending(&folder.join("missing").join(install::PROGRAM), Version::current()), None);
         put(install::PROGRAM);
         assert!(!apply(&program).unwrap());
         // One too old, one cut off, one superseded.

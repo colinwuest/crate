@@ -416,7 +416,7 @@ impl Engine {
             }
             "updateSpeakingData" => self.update_speaking_data(&m),
             "setMuted" => {
-                for i in (0..m.len()).step_by(2) {
+                for i in (0..m.count()).step_by(2) {
                     let Some(id) = m.id(i) else { continue };
                     if m.int(i + 1) != 0 {
                         self.muted.insert(id);
@@ -558,26 +558,24 @@ impl Engine {
                 let kind = if what == "i" { Speaking::Intercom } else { Speaking::Direct };
                 if s.built_for != what {
                     s.built_for = what.to_owned();
-                    let mut c = Channel::new(babel);
-                    if what == "i" {
-                        c.radio = Some(RadioInsert { radio: Radio::default(), quality: 1.0, noise: false });
-                    }
-                    s.channels[0] = Some(c);
+                    s.channels[0] = None;
                     s.kind = kind;
                 } else if s.kind == Speaking::Unknown {
                     // Walked out of earshot and back while talking.
                     s.kind = kind;
                 }
-                if let Some(c) = &mut s.channels[0] {
-                    c.volume = m.float(3);
-                    c.placement = Some(Placement {
-                        world: true,
-                        kind,
-                        position: xzy(m, 4),
-                        facing: xzy(m, 7),
-                        curve_scale: s.curve_scale,
-                    });
+                let c = s.channels[0].get_or_insert_with(|| Channel::new(babel));
+                if what == "i" {
+                    c.radio.get_or_insert_with(|| RadioInsert { radio: Radio::default(), quality: 1.0, noise: false });
                 }
+                c.volume = m.float(3);
+                c.placement = Some(Placement {
+                    world: true,
+                    kind,
+                    position: xzy(m, 4),
+                    facing: xzy(m, 7),
+                    curve_scale: s.curve_scale,
+                });
             }
             "r" => {
                 s.kind = Speaking::Radio;
@@ -607,13 +605,11 @@ impl Engine {
             "s" | "g" => {
                 if s.built_for != what {
                     s.built_for = what.to_owned();
-                    s.channels[0] = Some(Channel::new(false));
+                    s.channels[0] = None;
                 }
                 s.kind = if what == "s" { Speaking::Spectate } else { Speaking::God };
                 self.muted.remove(&id);
-                if let Some(c) = &mut s.channels[0] {
-                    c.volume = m.float(3);
-                }
+                s.channels[0].get_or_insert_with(|| Channel::new(false)).volume = m.float(3);
             }
             _ => s.kind = Speaking::Unknown,
         }
@@ -777,6 +773,21 @@ mod tests {
 
     fn game(e: &mut Engine) -> Vec<String> {
         e.take_actions().into_iter().filter_map(|a| if let Action::Game(s) = a { Some(s) } else { None }).collect()
+    }
+
+    #[test]
+    fn takes_what_it_does_not_know_or_need() {
+        let mut e = engine();
+        // From a later mod, and a voice curve while nobody talks.
+        e.on_game_message("somethingNew:1,2,");
+        e.on_game_message("setSelectableVoiceCurve:0.5,");
+        assert!(e.take_actions().is_empty());
+        assert_eq!(e.me.curve_scale, 0.5);
+
+        // Nobody takes the sound away: it stops growing.
+        let mut c = Channel::new(false);
+        (0..100).for_each(|_| c.feed(&[1; 480]));
+        assert_eq!(c.buffer.len(), VOICE_BUFFER);
     }
 
     #[test]

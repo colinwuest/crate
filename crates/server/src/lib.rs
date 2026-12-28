@@ -8,7 +8,7 @@ use acre_update::{Source, Version};
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
-use quinn::{Connection, Endpoint};
+use quinn::{Connection, Endpoint, SendStream};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -256,6 +256,8 @@ impl Server {
             _ = stop => {}
         }
         self.endpoint.close(0u32.into(), b"server stopped");
+        // Who still waits at the door hears it as well; after that this ends by itself.
+        self.accept().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), self.endpoint.wait_idle()).await;
     }
 
@@ -462,7 +464,7 @@ async fn session(
     };
     let Some(ToServer::Hello { name, .. }) = hello else { unreachable!() };
 
-    let (control, mut outbox) = mpsc::channel::<Bytes>(1024);
+    let (control, outbox) = mpsc::channel::<Bytes>(1024);
     let admitted = match refusal {
         Some(r) => Err(r),
         None => admit(&shared, &connection, control, tidy_name(&name), level.unwrap_or(0)),
@@ -481,12 +483,6 @@ async fn session(
     let _seat = Seat { shared: &shared, id };
     println!("{}: {name:?} joined as #{id}", connection.remote_address());
 
-    let writer = async {
-        while let Some(message) = outbox.recv().await {
-            send.write_all(&message).await?;
-        }
-        anyhow::Ok(())
-    };
     let reader = async {
         // Most of it goes to everyone else, so this is multiplied.
         let mut allowance = Allowance::new(30.0, 300.0);
@@ -504,20 +500,27 @@ async fn session(
         // Half as much again as voices should take, or did before they could be told.
         let bytes = shared.config.voice_kbps.clamp(64, 160) as f64 * 1000.0 / 8.0 * 1.5;
         let mut bytes = Allowance::new(bytes, bytes);
-        loop {
-            let packet = connection.read_datagram().await?;
-            if packets.take(1.0) && bytes.take(packet.len() as f64) {
-                relay_voice(&shared, id, &packet);
+        let end = loop {
+            match connection.read_datagram().await {
+                Ok(p) if packets.take(1.0) && bytes.take(p.len() as f64) => relay_voice(&shared, id, &p),
+                Ok(_) => {}
+                Err(e) => break e,
             }
-        }
-        #[allow(unreachable_code)]
-        anyhow::Ok(())
+        };
+        Err(end.into())
     };
-    let result = tokio::select! { r = writer => r, r = reader => r, r = voice => r };
+    let result = tokio::select! { r = tell(outbox, send) => r, r = reader => r, r = voice => r };
 
     connection.close(0u32.into(), b"");
     println!("#{id} {name:?} left{}", result.err().map(|e| format!(" ({e:#})")).unwrap_or_default());
     Ok(())
+}
+
+async fn tell(mut outbox: mpsc::Receiver<Bytes>, mut send: SendStream) -> Result<()> {
+    loop {
+        let message = outbox.recv().await.context("nothing more to say")?;
+        send.write_all(&message).await?;
+    }
 }
 
 /// Gives up someone's place, however their session ends.
@@ -534,6 +537,18 @@ impl Drop for Seat<'_> {
     }
 }
 
+/// Ids are handed out in turn so a departed player's id is not soon reused; the mod caches
+/// who owns which id. 0 is nobody's.
+fn next_id(last: u16, taken: impl Fn(u16) -> bool) -> u16 {
+    let mut id = last;
+    loop {
+        id = id.checked_add(1).unwrap_or(1);
+        if !taken(id) {
+            return id;
+        }
+    }
+}
+
 fn admit(
     shared: &Shared,
     connection: &Connection,
@@ -546,14 +561,8 @@ fn admit(
     if peers.len() >= shared.config.max_users.min(60_000) {
         return Err(FULL.into());
     }
-    // Ids are handed out in turn so a departed player's id is not soon reused;
-    // the mod caches who owns which id.
-    let id = loop {
-        *last_id = last_id.checked_add(1).unwrap_or(1);
-        if !peers.contains_key(last_id) {
-            break *last_id;
-        }
-    };
+    *last_id = next_id(*last_id, |id| peers.contains_key(&id));
+    let id = *last_id;
     let taken = |n: &str| peers.values().any(|p| p.user.name == n);
     let name = std::iter::once(name.clone()).chain((1..).map(|i| format!("{name} ({i})"))).find(|n| !taken(n)).unwrap();
     let user = User { id, name, channel: 0, status: Status::default() };
@@ -666,6 +675,20 @@ fn relay_voice(shared: &Shared, id: u16, packet: &[u8]) {
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn ids_go_round() {
+        assert_eq!(next_id(0, |_| false), 1);
+        assert_eq!(next_id(4, |id| id == 5 || id == 6), 7);
+        assert_eq!(next_id(u16::MAX, |id| id == 1), 2);
+    }
+
+    #[tokio::test]
+    async fn a_broken_identity_is_an_error() {
+        let identity = Identity { certificate: vec![1, 2, 3].into(), key: vec![4, 5, 6] };
+        let config = Config { listen: ([127, 0, 0, 1], 0).into(), ..Config::default() };
+        assert!(Server::bind(config, &identity).is_err());
+    }
 
     #[test]
     fn nobody_speaks_for_others_or_to_the_game() {

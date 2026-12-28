@@ -1,6 +1,6 @@
 //! The server as clients see it: ones that behave, and ones that do not.
 
-use acre_dummy::{endpoint, greeting, Dummy};
+use acre_dummy::{endpoint, endpoint_at, greeting, Dummy};
 use acre_proto::*;
 use acre_server::{ChannelConfig, Config, Identity, Server};
 use std::net::SocketAddr;
@@ -191,6 +191,61 @@ async fn silent_callers_do_not_block_the_door() {
     join(server, "Ann").await;
 }
 
+/// From many addresses, as one alone may only have a few connections open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crowd_at_the_door_is_turned_away_until_it_leaves() {
+    let server = start(config());
+    let mut silent = Vec::new();
+    let mut refused = 0;
+    for visitor in 1..=30 {
+        let from = endpoint_at([127, 0, 0, visitor].into()).unwrap();
+        for _ in 0..10 {
+            match from.connect(server, TLS_NAME).unwrap().await {
+                Ok(c) => silent.push(c),
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert_eq!((silent.len(), refused), (256, 44));
+    silent.clear();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    join(server, "Ann").await;
+}
+
+/// What it does not take has to be kept for it, and that has an end.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_never_listens_is_dropped() {
+    let server = start(config());
+    let deaf = join(server, "Deaf").await;
+    let mut others = Vec::new();
+    for i in 0..10 {
+        let other = join(server, &format!("Talker {i}")).await;
+        others.push(tokio::spawn(async move {
+            let head = format!("ext_x:{},", other.id);
+            let text = head.clone() + &"a".repeat(MAX_PLUGIN_TEXT - head.len());
+            // Unlike the first one, these listen.
+            let Dummy { mut send, mut incoming, connection, .. } = other;
+            let talk = async {
+                for _ in 0..290 {
+                    send.write_all(&encode(&ToServer::Plugin(text.clone()))).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            };
+            tokio::select! {
+                () = talk => {}
+                _ = async { while let Ok(Some(_)) = receive::<ToClient>(&mut incoming, MAX_MESSAGE).await {} } => {}
+            }
+            assert!(connection.close_reason().is_none(), "one that listens was dropped");
+        }));
+    }
+    let reason = tokio::time::timeout(Duration::from_secs(10), deaf.connection.closed()).await.expect("still here");
+    assert!(format!("{reason:?}").contains("too slow"), "{reason:?}");
+    for other in others {
+        other.await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nonsense_ends_the_connection() {
     let server = start(config());
@@ -264,6 +319,17 @@ async fn nobody_acts_for_others() {
     }
     assert_eq!(bob.wait(plugin).await.unwrap(), (eve.id, own.clone()));
     assert_eq!(ann.wait(plugin).await.unwrap(), (eve.id, own.clone()));
+
+    // Saying the same again is no news.
+    let status = Status { in_game: true, ..Status::default() };
+    for _ in 0..2 {
+        eve.say(&ToServer::Status(status)).await.unwrap();
+    }
+    let mut told = 0;
+    while let Some(m) = bob.hear().await.unwrap() {
+        told += usize::from(matches!(m, ToClient::Status { .. }));
+    }
+    assert_eq!(told, 1);
 
     // Only within the channel.
     ann.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();

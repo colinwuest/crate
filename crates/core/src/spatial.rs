@@ -101,7 +101,8 @@ mod imp {
     type Calculate = unsafe extern "C" fn(*const u8, *const RawListener, *const RawEmitter, u32, *mut RawSettings);
 
     pub struct Spatializer {
-        lib: libloading::Library,
+        _library: libloading::Library,
+        initialize: Initialize,
         calculate: Calculate,
         handle: [u8; 20],
         channels: usize,
@@ -110,12 +111,15 @@ mod imp {
 
     impl Spatializer {
         pub fn new() -> Result<Self, String> {
+            Self::load("xaudio2_9.dll").map_err(|e| format!("cannot load X3DAudio: {e}"))
+        }
+
+        pub(super) fn load(library: &str) -> Result<Self, libloading::Error> {
             use libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
-            let lib: libloading::Library =
-                unsafe { Library::load_with_flags("xaudio2_9.dll", LOAD_LIBRARY_SEARCH_SYSTEM32) }
-                    .map_err(|e| format!("cannot load X3DAudio: {e}"))?
-                    .into();
-            let calculate = *unsafe { lib.get::<Calculate>(b"X3DAudioCalculate\0") }.map_err(|e| e.to_string())?;
+            let library = unsafe { Library::load_with_flags(library, LOAD_LIBRARY_SEARCH_SYSTEM32) }?;
+            let library = libloading::Library::from(library);
+            let initialize = *unsafe { library.get::<Initialize>(b"X3DAudioInitialize\0") }?;
+            let calculate = *unsafe { library.get::<Calculate>(b"X3DAudioCalculate\0") }?;
             let mut table = Box::new([[0.0f32; 2]; 151]);
             for (d, p) in table.iter_mut().enumerate() {
                 // Rounded to six places, like the table it reproduces.
@@ -123,23 +127,20 @@ mod imp {
                 *p = [d as f32, v as f32];
             }
             table[150][1] = 0.0;
-            let mut s = Self { lib, calculate, handle: [0; 20], channels: 0, table };
-            s.set_channels(2)?;
+            let mut s = Self { _library: library, initialize, calculate, handle: [0; 20], channels: 0, table };
+            s.set_channels(2);
             Ok(s)
         }
 
-        fn set_channels(&mut self, channels: usize) -> Result<(), String> {
-            let init = unsafe { self.lib.get::<Initialize>(b"X3DAudioInitialize\0") }.map_err(|e| e.to_string())?;
-            unsafe { init(speaker_mask(channels), 343.5, self.handle.as_mut_ptr()) };
+        fn set_channels(&mut self, channels: usize) {
+            unsafe { (self.initialize)(speaker_mask(channels), 343.5, self.handle.as_mut_ptr()) };
             self.channels = channels;
-            Ok(())
         }
 
         /// Fills `matrix` with one gain per output channel; returns the distance.
         pub fn gains(&mut self, listener: &Listener, source: &Source, matrix: &mut [f32]) -> f32 {
-            if matrix.len() != self.channels && self.set_channels(matrix.len()).is_err() {
-                matrix.fill(1.0);
-                return 0.0;
+            if matrix.len() != self.channels {
+                self.set_channels(matrix.len());
             }
             const PI: f32 = std::f32::consts::PI;
             let cone = Cone { v: [PI / 4.0, PI / 2.0, 1.2, 1.0, 0.0, 0.0, 0.0, 0.0] };
@@ -210,5 +211,25 @@ impl Spatializer {
         let _ = up_vector([0.0, 0.0, 1.0]);
         matrix.fill(1.0);
         0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speakers_of_any_number() {
+        assert_eq!(speaker_mask(2), 0x3);
+        assert_eq!(speaker_mask(5), 0x1F);
+        assert_eq!(speaker_mask(40), 0x3FFFF);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_library_that_is_missing_or_another_is_an_error() {
+        assert!(Spatializer::load("no-such-library.dll").is_err());
+        assert!(Spatializer::load("kernel32.dll").is_err());
+        assert!(Spatializer::new().is_ok());
     }
 }

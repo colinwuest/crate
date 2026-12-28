@@ -127,6 +127,41 @@ impl Dummy {
     }
 }
 
+/// A server that answers a greeting with whatever it is given, or, without that, turns
+/// everyone away. It hangs up after `lasting`. Must be called within a Tokio runtime.
+pub fn imposter(answer: Option<Vec<u8>>, datagrams: Vec<bytes::Bytes>, lasting: Duration) -> Result<SocketAddr> {
+    let made = rcgen::generate_simple_self_signed([TLS_NAME.to_owned()])?;
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+    #[allow(deprecated)] // as in the client
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key.into())?;
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)?;
+    let endpoint =
+        Endpoint::server(quinn::ServerConfig::with_crypto(Arc::new(crypto)), (Ipv4Addr::LOCALHOST, 0).into())?;
+    let address = endpoint.local_addr()?;
+    tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let Some(answer) = &answer else {
+                incoming.refuse();
+                continue;
+            };
+            let Ok(connection) = incoming.await else { continue };
+            let Ok((mut send, mut receive)) = connection.accept_bi().await else { continue };
+            let _ = receive_greeting::<ToServer>(&mut receive, MAX_REQUEST).await;
+            let _ = send.write_all(answer).await;
+            datagrams.iter().for_each(|d| drop(connection.send_datagram(d.clone())));
+            tokio::time::sleep(lasting).await;
+            let _ = send.finish();
+            connection.closed().await;
+        }
+    });
+    Ok(address)
+}
+
 pub fn greeting(name: &str, password: &str, level: u8) -> Vec<u8> {
     let hello = ToServer::Hello { version: VERSION, name: name.into(), password: password.into() };
     let mut bytes = encode(&hello).to_vec();

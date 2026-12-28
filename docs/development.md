@@ -48,21 +48,21 @@ The end-to-end tests run in real time and take about 20 seconds. Two of them can
   cargo test -p acre-client --test end_to_end a_session
   ```
 
-The tests of the window click through it as a person would, without showing it. One test
-installs, starts and removes the real program in a temporary folder, and shows its window
-for a few seconds.
+The tests of the window click through it as a person would, without showing it. Two tests
+install, start, update and remove the real program in a temporary folder, and show its window
+for a few seconds. Questions and the clipboard are tested on a desktop that nobody sees.
 
 ### How much of the code is tested
 
     cargo install cargo-llvm-cov
     cargo llvm-cov --workspace --exclude acre-oracle --lcov --output-path lcov.info
-    python tools/coverage.py lcov.info 95 --missing
+    python tools/coverage.py lcov.info 100 --missing
 
 This counts lines of the program only: the tests themselves, the imitation client, the
 examples and `acre-oracle` are left out, as they would only make the figure look better.
-It was 96 % on a PC. The build on GitHub has no sound card and no graphics, so it asks
-for 90 %. What is left is mostly unusual sound formats, message boxes, and what
-happens when Windows itself refuses something.
+It is 100 % on a PC with Windows, a sound card and graphics. The build on GitHub lacks the
+last two, so it asks for less. The few lines that are only for Linux are not in the figure;
+the same tests run there, too.
 
 ### Looking at the window
 
@@ -70,7 +70,8 @@ happens when Windows itself refuses something.
 
 shows the window with an invented server and players in it, without Arma or a sound device.
 Others are `settings`, `strict` (settings where only push to talk is allowed), `login`, `connecting`, `trouble` and `setup`, each `light` or `dark`.
-With a file name at the end it saves a picture, as for those in `docs/images`.
+With a file name at the end it saves a picture. `tools/pictures.ps1` takes all those in
+`docs/images`, with the frame of the window.
 
 ### Many players
 

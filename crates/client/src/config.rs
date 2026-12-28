@@ -123,9 +123,7 @@ impl Config {
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
+        std::fs::create_dir_all(path.parent().unwrap_or(path))?;
         let temporary = path.with_extension("tmp");
         std::fs::write(&temporary, toml::to_string_pretty(self)?)?;
         std::fs::rename(temporary, path)?;

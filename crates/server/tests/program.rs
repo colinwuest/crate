@@ -202,6 +202,72 @@ fn says_what_it_does_not_install() {
     place.leave();
 }
 
+/// Something is in the way of the new version: it says so once, and tries again.
+#[test]
+fn an_update_that_failed_is_tried_again() {
+    let place = Place::new("again");
+    place.offer("999.0.0", build_of("999.0.0"));
+    // Windows moves the old program aside, others replace it.
+    let obstacle = if cfg!(windows) {
+        place.folder.join(format!("crate-server-{}.old", acre_update::CURRENT))
+    } else {
+        place.program.clone()
+    };
+    std::fs::write(place.folder.join("server.toml"), "listen = \"127.0.0.1:0\"\npassword = \"x\"\n").unwrap();
+    let mut child = start_with(place.command().arg(&place.folder));
+    let (say, said) = std::sync::mpsc::channel();
+    let output = child.stdout.take().unwrap();
+    std::thread::spawn(move || BufReader::new(output).lines().map_while(Result::ok).try_for_each(|l| say.send(l)));
+    let mut heard = Vec::new();
+    let mut hear = |what: &str| {
+        while !heard.last().is_some_and(|l: &String| l.contains(what)) {
+            heard.push(said.recv_timeout(Duration::from_secs(30)).unwrap_or_else(|_| panic!("no {what}: {heard:?}")));
+        }
+        heard.push(String::new());
+    };
+    // It still waits for a moment then.
+    hear("is ready");
+    if cfg!(unix) {
+        std::fs::remove_file(&obstacle).unwrap();
+    }
+    std::fs::create_dir_all(obstacle.join("full")).unwrap();
+    hear("Could not update: replacing");
+    hear("is ready");
+    hear("is ready");
+    std::fs::remove_dir_all(&obstacle).unwrap();
+    hear("Restarting as CRATE 999.0.0");
+    hear("Listening");
+    assert_eq!(heard.iter().filter(|l| l.starts_with("Could not")).count(), 1, "{heard:?}");
+    stop(&child);
+    assert!(child.wait().unwrap().success());
+    place.leave();
+}
+
+/// The one it replaces may not have let go of the port yet.
+#[test]
+fn waits_for_the_port_after_a_restart() {
+    let folder = std::env::temp_dir().join(format!("crate-port-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let settings = format!("listen = \"{}\"\npassword = \"x\"\n", port.local_addr().unwrap());
+    std::fs::write(folder.join("server.toml"), settings).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_crate-server"));
+    // Without that it is an error.
+    let output = start_with(command.arg(&folder)).wait_with_output().unwrap();
+    assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("listening on"));
+
+    let mut child = start_with(command.env("CRATE_RESTARTED", "1"));
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    assert!(lines.next().unwrap().starts_with("CRATE server"));
+    std::thread::sleep(Duration::from_millis(500));
+    drop(port);
+    assert!(lines.next().unwrap().starts_with("Listening"));
+    stop(&child);
+    assert!(child.wait().unwrap().success());
+    drop(lines);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn updates_by_hand() {
     let place = Place::new("by-hand");

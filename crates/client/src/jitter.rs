@@ -179,6 +179,21 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_too_late_is_not_played() {
+        let mut s = Stream::new().unwrap();
+        let mut p = packets(6, 0);
+        let late = p.remove(1);
+        p.into_iter().for_each(|p| s.push(p));
+        for _ in 0..6 {
+            s.pull();
+        }
+        let left = s.packets.len();
+        s.push(late);
+        assert_eq!(s.packets.len(), left);
+        assert_eq!(s.score(), (6, 0), "but it did arrive");
+    }
+
+    #[test]
     fn waits_for_a_cushion_and_gives_up_on_silence() {
         let mut s = Stream::new().unwrap();
         let mut p = packets(5, 0);

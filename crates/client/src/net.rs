@@ -4,13 +4,14 @@ use crate::state::{Link, Shared};
 use acre_proto::*;
 use anyhow::{anyhow, bail, Context, Result};
 use parking_lot::Mutex;
-use quinn::{ClientConfig, Connection, Endpoint};
+use quinn::{ClientConfig, Connection, ConnectionError, Endpoint, SendStream};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 
 /// Accepts exactly the certificate seen the first time, like SSH does.
@@ -196,10 +197,11 @@ async fn session(state: &Shared) -> Result<()> {
     let mut endpoint = Endpoint::client(local)?;
     endpoint.set_default_client_config(config);
     let connecting = endpoint.connect(address, TLS_NAME)?;
-    let connection = match tokio::time::timeout(Duration::from_secs(10), connecting).await {
-        Err(_) => bail!("no answer from {server}"),
-        Ok(Ok(c)) => c,
-        Ok(Err(e)) => {
+    let connection = match connecting.await {
+        Ok(c) => c,
+        // The same limit as for a connection that went dead.
+        Err(ConnectionError::TimedOut) => bail!("no answer from {server}"),
+        Err(e) => {
             let seen = pinned.seen.lock().clone();
             if pinned.expected.is_some() && seen.is_some() && seen != pinned.expected {
                 bail!(Final(IDENTITY_CHANGED.into()));
@@ -220,27 +222,21 @@ async fn session(state: &Shared) -> Result<()> {
             _ => bail!("unexpected greeting from {server}"),
         };
 
-    let (outbox, mut queue) = tokio::sync::mpsc::unbounded_channel::<ToServer>();
+    let (outbox, queue) = tokio::sync::mpsc::unbounded_channel::<ToServer>();
     {
         let mut s = state.lock();
         if pinned.expected.is_none() {
-            if let Some(f) = pinned.seen.lock().clone() {
-                s.notice(format!("First connection to {server}; its identity {}… is now remembered.", &f[..16]));
-                s.config.known_servers.insert(server, f);
-                s.save_config();
-            }
+            let f = pinned.seen.lock().clone().context("the server did not identify itself")?;
+            s.notice(format!("First connection to {server}; its identity {}… is now remembered.", &f[..16]));
+            s.config.known_servers.insert(server, f);
+            s.save_config();
         }
         s.problems.remove("connection");
         s.on_online(welcome, level, outbox, connection.clone());
     }
 
     tokio::select! {
-        r = async {
-            while let Some(m) = queue.recv().await {
-                send.write_all(&encode(&m)).await?;
-            }
-            anyhow::Ok(())
-        } => r,
+        r = talk(queue, send) => r,
         r = async {
             while let Some(m) = receive::<ToClient>(&mut incoming, MAX_MESSAGE).await? {
                 state.lock().on_server_message(m);
@@ -254,6 +250,13 @@ async fn session(state: &Shared) -> Result<()> {
 pub const IDENTITY_CHANGED: &str = "This server's identity is not the one remembered from before. \
     Either it was reinstalled, or something is impersonating it. Ask whoever runs it before trusting the new identity.";
 
+async fn talk(mut queue: UnboundedReceiver<ToServer>, mut send: SendStream) -> Result<()> {
+    loop {
+        let message = queue.recv().await.context("nothing more to say")?;
+        send.write_all(&encode(&message)).await?;
+    }
+}
+
 async fn voice(state: &Shared, connection: &Connection) -> Result<()> {
     loop {
         if let Some((from, voice)) = Voice::from_server(connection.read_datagram().await?) {
@@ -265,6 +268,65 @@ async fn voice(state: &Shared, connection: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Not needed for today's servers, but it must not wave anything through either.
+    #[test]
+    fn signatures_are_checked_in_both_versions() {
+        use rustls::{ClientConnection, ServerConnection};
+        #[allow(deprecated)] // as above
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let made = rcgen::generate_simple_self_signed([TLS_NAME.to_owned()]).unwrap();
+        for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+            let key = rustls::pki_types::PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
+            let server = rustls::ServerConfig::builder_with_provider(provider.clone())
+                .with_protocol_versions(&[version])
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(vec![made.cert.der().clone()], key.into())
+                .unwrap();
+            let pinned = Pinned { expected: None, seen: Mutex::new(None), provider: provider.clone() };
+            let client = rustls::ClientConfig::builder_with_provider(provider.clone())
+                .with_protocol_versions(&[version])
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(pinned))
+                .with_no_client_auth();
+            // A change on the way is noticed, too.
+            for good in [true, false] {
+                let name = ServerName::try_from(TLS_NAME).unwrap();
+                let mut client = ClientConnection::new(Arc::new(client.clone()), name).unwrap();
+                let mut server = ServerConnection::new(Arc::new(server.clone())).unwrap();
+                let mut result = Ok(());
+                while result.is_ok() && (client.is_handshaking() || server.is_handshaking()) {
+                    let (mut there, mut back) = (Vec::new(), Vec::new());
+                    client.write_tls(&mut there).unwrap();
+                    server.read_tls(&mut &there[..]).unwrap();
+                    server.process_new_packets().unwrap();
+                    while server.wants_write() {
+                        server.write_tls(&mut back).unwrap();
+                    }
+                    if !good {
+                        let middle = back.len() / 2;
+                        back[middle] ^= 1;
+                    }
+                    client.read_tls(&mut &back[..]).unwrap();
+                    result = client.process_new_packets().map(drop);
+                }
+                assert_eq!(result.is_ok(), good, "{version:?}: {result:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn everything_is_said_before_the_end() {
+        let server = acre_dummy::imposter(Some(vec![]), vec![], Duration::from_secs(9)).unwrap();
+        let connection = acre_dummy::endpoint().unwrap().connect(server, TLS_NAME).unwrap().await.unwrap();
+        let (send, _receive) = connection.open_bi().await.unwrap();
+        let (say, queue) = tokio::sync::mpsc::unbounded_channel();
+        say.send(ToServer::Country(None)).unwrap();
+        drop(say);
+        assert!(talk(queue, send).await.unwrap_err().to_string().contains("nothing more"));
+    }
 
     #[tokio::test]
     async fn addresses_in_all_forms() {

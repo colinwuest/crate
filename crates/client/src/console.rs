@@ -4,25 +4,26 @@
 use crate::config::Config;
 use crate::test_voice::{TestVoice, PREFIX, SCRIPT};
 use anyhow::{ensure, Context, Result};
+use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Console::{AllocConsole, SetConsoleTitleW};
 
-pub fn main() -> Result<()> {
+pub fn main() -> ExitCode {
     // The program normally has a window instead.
     unsafe {
         AllocConsole();
         SetConsoleTitleW(windows_sys::w!("CRATE test voice"));
     }
-    let result = run();
-    if let Err(e) = &result {
-        // Started by double-click, the window would vanish with the message.
-        println!("\n{e:#}\n\nPress Enter to close.");
-        let _ = std::io::stdin().read_line(&mut String::new());
-    }
-    result
+    // Otherwise it goes on until its window is closed.
+    let Err(e) = run(|| true) else { return ExitCode::SUCCESS };
+    // Started by double-click, the window would vanish with the message.
+    println!("\n{e:#}\n\nPress Enter to close.");
+    let _ = std::io::stdin().read_line(&mut String::new());
+    ExitCode::FAILURE
 }
 
-fn run() -> Result<()> {
+/// For as long as `go_on` says so.
+pub fn run(go_on: impl FnMut() -> bool) -> Result<()> {
     println!("CRATE: test voice\n");
     let (config, _) = Config::load(&Config::prepare_folder().join("config.toml"));
     ensure!(!config.server.is_empty(), "Start CRATE and connect to your server first.");
@@ -38,7 +39,7 @@ fn run() -> Result<()> {
     println!("3. A soldier appears in front of you. Tell him what to do from the scroll-wheel menu.\n");
     println!("Others in your channel hear him too. Close this window to end.\n");
 
-    obey(&mut voice, || clipboard.get_text().ok(), |line| println!("{line}"), || true);
+    obey(&mut voice, || clipboard.get_text().ok(), |line| println!("{line}"), go_on);
     Ok(())
 }
 
@@ -59,9 +60,8 @@ fn obey(
         voice.frame();
         next += Duration::from_millis(10);
         let now = Instant::now();
-        if next < now {
-            next = now; // the machine was busy or asleep
-        }
+        // Without catching up on what was missed while the machine was busy or asleep.
+        next = next.max(now);
         std::thread::sleep(next - now);
         n += 1;
     }

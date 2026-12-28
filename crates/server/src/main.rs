@@ -1,10 +1,15 @@
-use acre_server::update::{current, restart, restarted, title, Updater};
+use acre_server::update::{restart, restarted, title, Updater};
 use acre_server::{update_news, Config, Identity, Server};
+use acre_update::Version;
 use anyhow::{bail, Context, Result};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Tests cannot wait that long.
+const DAY: Duration = Duration::from_secs(if cfg!(debug_assertions) { 1 } else { 24 * 3600 });
 
 const USAGE: &str = "usage: crate-server [folder]            runs the server
        crate-server --update [folder]   installs the latest version
@@ -29,7 +34,7 @@ fn main() -> Result<ExitCode> {
     let folder = folder.unwrap_or_else(|| PathBuf::from("."));
     match task.as_deref() {
         Some("--check") => {
-            println!("{}", title(current()));
+            println!("{}", title(Version::current()));
             if folder.join("server.toml").exists() {
                 Config::load_or_create(&folder)?;
             }
@@ -58,7 +63,7 @@ fn run(folder: &Path) -> Result<ExitCode> {
     if config.password.is_empty() {
         println!("Warning: no password set; anyone who finds this server can join.");
     }
-    println!("{}", title(current()));
+    println!("{}", title(Version::current()));
     let updater = Updater::new(folder)?.filter(|_| config.check_for_updates).map(Arc::new);
     let runtime = tokio::runtime::Runtime::new()?;
     let updated = runtime.block_on(serve(folder, config, updater.clone()))?;
@@ -99,11 +104,12 @@ async fn serve(folder: &Path, config: Config, updater: Option<Arc<Updater>>) -> 
             None => std::future::pending().await,
         }
     };
+    let stop = asked_to_stop()?;
     let mut updated = false;
     server
         .serve(async {
             tokio::select! {
-                _ = asked_to_stop() => println!("Shutting down"),
+                _ = stop => println!("Shutting down"),
                 _ = newer => updated = true,
             }
         })
@@ -111,37 +117,30 @@ async fn serve(folder: &Path, config: Config, updater: Option<Arc<Updater>>) -> 
     Ok(updated)
 }
 
-/// By Ctrl+C, or by whatever runs it as a service.
-async fn asked_to_stop() {
+/// Completes on Ctrl+C, or when whatever runs it as a service wants it to end.
+fn asked_to_stop() -> Result<impl Future<Output = ()>> {
     #[cfg(unix)]
-    let by_the_system = async {
-        use tokio::signal::unix::{signal, SignalKind};
-        match signal(SignalKind::terminate()) {
-            Ok(mut s) => s.recv().await,
-            Err(_) => std::future::pending().await,
-        }
-    };
+    let mut end = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(windows)]
-    let by_the_system = async {
-        use tokio::signal::windows::{ctrl_break, ctrl_close};
-        match (ctrl_break(), ctrl_close()) {
-            (Ok(mut a), Ok(mut b)) => tokio::select! { r = a.recv() => r, r = b.recv() => r },
-            _ => std::future::pending().await,
+    let (mut end, mut close) = (tokio::signal::windows::ctrl_break()?, tokio::signal::windows::ctrl_close()?);
+    Ok(async move {
+        #[cfg(unix)]
+        let close = std::future::pending::<()>();
+        #[cfg(windows)]
+        let close = close.recv();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = end.recv() => {}
+            _ = close => {}
         }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = by_the_system => {}
-    }
+    })
 }
 
 /// Once per version, for those who prefer to update by hand.
 fn announce_updates(updater: &Updater) {
     let mut known = updater.current;
     loop {
-        if let Some(news) = update_news(&updater.source, &mut known) {
-            println!("{news}");
-        }
-        std::thread::sleep(Duration::from_secs(24 * 3600));
+        update_news(&updater.source, &mut known).iter().for_each(|news| println!("{news}"));
+        std::thread::sleep(DAY);
     }
 }

@@ -4,13 +4,16 @@ use crate::Watch;
 use acre_update::{Source, Version, SERVER};
 use anyhow::{bail, ensure, Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const INTERVAL: Duration = Duration::from_secs(4 * 3600);
+/// Tests cannot wait that long.
+const INTERVAL: Duration = Duration::from_secs(if cfg!(debug_assertions) { 2 } else { 4 * 3600 });
 /// Between two missions everyone may be out of the channel for a moment.
-const QUIET: Duration = Duration::from_secs(5 * 60);
+const QUIET: Duration = Duration::from_millis(if cfg!(debug_assertions) { 500 } else { 5 * 60_000 });
+/// For a new version to look at the configuration.
+const PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct Updater {
     pub source: Source,
@@ -19,23 +22,14 @@ pub struct Updater {
     pub program: PathBuf,
     /// Where `server.toml` is.
     pub folder: PathBuf,
-    pub quiet: Duration,
 }
 
 impl Updater {
     /// For the program that is running. `None` for one that is being worked on.
     pub fn new(folder: &Path) -> Result<Option<Self>> {
         let program = std::env::current_exe()?.canonicalize()?;
-        let mut updater =
-            Self { source: Source::default(), current: current(), program, folder: folder.into(), quiet: QUIET };
-        if cfg!(debug_assertions) {
-            // Tests bring releases of their own. Not in what people download.
-            let Ok(releases) = std::env::var("CRATE_RELEASES") else { return Ok(None) };
-            let key = std::fs::read(std::env::var("CRATE_RELEASES_KEY")?)?;
-            updater.source = Source { releases, key };
-            updater.quiet = Duration::from_millis(500);
-        }
-        Ok(Some(updater))
+        let source = Source::usual()?;
+        Ok(source.map(|source| Self { source, current: Version::current(), program, folder: folder.into() }))
     }
 
     /// Downloads what is newer than `than`, and makes sure that it runs here.
@@ -45,7 +39,10 @@ impl Updater {
         let name = SERVER.context("there is no ready-made server for this kind of computer; it has to be built")?;
         let new = self.beside(version, "new");
         self.source.download(&release, name, &new)?;
-        let good = self.adopt(&new).and_then(|()| self.try_out(&new, version));
+        // May be started by whoever may start the present one.
+        #[cfg(unix)]
+        std::fs::set_permissions(&new, std::fs::metadata(&self.program)?.permissions())?;
+        let good = self.try_out(&new, version);
         if good.is_err() {
             let _ = std::fs::remove_file(&new);
         }
@@ -57,28 +54,11 @@ impl Updater {
         self.program.with_file_name(format!("crate-server-{version}.{kind}"))
     }
 
-    /// May be started by whoever may start the present one.
-    fn adopt(&self, new: &Path) -> Result<()> {
-        if cfg!(unix) {
-            std::fs::set_permissions(new, std::fs::metadata(&self.program)?.permissions())?;
-        }
-        Ok(())
-    }
-
     /// Has it look at the configuration, while the present one is still working.
     fn try_out(&self, new: &Path, version: Version) -> Result<()> {
         let mut command = Command::new(new);
         command.arg("--check").arg(&self.folder).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn()?;
-        let start = Instant::now();
-        while child.try_wait()?.is_none() {
-            if start.elapsed() > Duration::from_secs(20) {
-                let _ = child.kill();
-                bail!("it does not answer");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let output = child.wait_with_output()?;
+        let output = answer(command.spawn()?, PATIENCE)?;
         ensure!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr).trim());
         // One that takes itself for another version would update forever.
         let said = String::from_utf8_lossy(&output.stdout);
@@ -88,14 +68,16 @@ impl Updater {
 
     /// Puts it in the place of the present one, which goes on running.
     pub fn install(&self, new: &Path) -> Result<()> {
-        let old = self.beside(self.current, "old");
         // Windows does not allow to overwrite a running program, but to rename it.
-        if cfg!(windows) {
-            let _ = std::fs::remove_file(&old);
-            std::fs::rename(&self.program, &old).with_context(|| format!("replacing {}", self.program.display()))?;
-        }
+        #[cfg(windows)]
+        let old = self.beside(self.current, "old");
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(&old);
+        #[cfg(windows)]
+        std::fs::rename(&self.program, &old).with_context(|| format!("replacing {}", self.program.display()))?;
         let result = std::fs::rename(new, &self.program);
-        if result.is_err() && cfg!(windows) {
+        #[cfg(windows)]
+        if result.is_err() {
             std::fs::rename(&old, &self.program)?;
         }
         result.with_context(|| format!("replacing {}", self.program.display()))
@@ -133,7 +115,7 @@ impl Updater {
             };
             let until = tokio::time::Instant::now() + INTERVAL;
             if let Some((version, new)) = &ready {
-                if tokio::time::timeout_at(until, watch.quiet_for(self.quiet)).await.is_ok() {
+                if tokio::time::timeout_at(until, watch.quiet_for(QUIET)).await.is_ok() {
                     match self.install(new) {
                         Ok(()) => {
                             println!("Restarting as CRATE {version}");
@@ -158,21 +140,22 @@ impl Updater {
     }
 }
 
+/// What it says, if it ends in time.
+fn answer(mut child: Child, patience: Duration) -> Result<Output> {
+    let start = Instant::now();
+    while child.try_wait()?.is_none() {
+        if start.elapsed() > patience {
+            let _ = child.kill();
+            bail!("it does not answer");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Ok(child.wait_with_output()?)
+}
+
 /// How the program introduces itself, also to the one it is to replace.
 pub fn title(version: Version) -> String {
     format!("CRATE server {version}")
-}
-
-pub fn current() -> Version {
-    if cfg!(debug_assertions) {
-        // Tests write another version behind the end of the program.
-        let program = std::env::current_exe().and_then(std::fs::read).unwrap_or_default();
-        let end = String::from_utf8_lossy(&program[program.len().saturating_sub(20)..]).into_owned();
-        if let Some(version) = end.split_once("VERSION=").and_then(|(_, v)| Version::parse(v)) {
-            return version;
-        }
-    }
-    Version::current()
 }
 
 const RESTARTED: &str = "CRATE_RESTARTED";
@@ -191,6 +174,17 @@ pub fn restart(program: &Path) -> Result<ExitCode> {
         .with_context(|| format!("starting {}", program.display()))
 }
 
+/// For the first program, when a console sends an event to both.
+#[cfg(windows)]
+unsafe extern "system" fn leave_it_to_the_other(event: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+        // We are ended when this returns, and the other needs time to say goodbye.
+        std::thread::sleep(Duration::from_secs(if cfg!(test) { 1 } else { 10 }));
+    }
+    1
+}
+
 /// Windows cannot do that. Instead the first program stays, does nothing but wait for the
 /// new one, and starts the next if that is replaced in turn. So a console or a service
 /// manager keeps its process.
@@ -202,13 +196,6 @@ pub fn restart(program: &Path) -> Result<ExitCode> {
     const AGAIN: u8 = 75;
     if restarted() {
         return Ok(ExitCode::from(AGAIN));
-    }
-    unsafe extern "system" fn leave_it_to_the_other(event: u32) -> windows_sys::core::BOOL {
-        if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
-            // We are ended when this returns, and the other needs time to say goodbye.
-            std::thread::sleep(Duration::from_secs(10));
-        }
-        1
     }
     let job = unsafe {
         SetConsoleCtrlHandler(Some(leave_it_to_the_other), 1);
@@ -229,5 +216,50 @@ pub fn restart(program: &Path) -> Result<ExitCode> {
         if end.code() != Some(AGAIN.into()) {
             return Ok(if end.success() { ExitCode::SUCCESS } else { ExitCode::FAILURE });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_hangs_is_given_up() {
+        let (program, wait) = if cfg!(windows) { ("ping", ["-n", "30"]) } else { ("sleep", ["30", "0"]) };
+        let mut command = Command::new(program);
+        command.args(wait).stdout(Stdio::null());
+        if cfg!(windows) {
+            command.arg("127.0.0.1");
+        }
+        let error = answer(command.spawn().unwrap(), Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.to_string(), "it does not answer");
+    }
+
+    #[test]
+    fn a_failed_exchange_is_undone() {
+        let folder = std::env::temp_dir().join(format!("crate-undone-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let updater = Updater {
+            source: Source::default(),
+            current: Version::current(),
+            program: folder.join("crate-server"),
+            folder: folder.clone(),
+        };
+        std::fs::write(&updater.program, "the old one").unwrap();
+        let error = updater.install(&folder.join("missing")).unwrap_err();
+        assert!(error.to_string().starts_with("replacing"), "{error}");
+        assert_eq!(std::fs::read_to_string(&updater.program).unwrap(), "the old one");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_the_console_leaves_time_for_a_goodbye() {
+        use windows_sys::Win32::System::Console::{CTRL_CLOSE_EVENT, CTRL_C_EVENT};
+        let begin = Instant::now();
+        assert_eq!(unsafe { leave_it_to_the_other(CTRL_C_EVENT) }, 1);
+        assert!(begin.elapsed() < Duration::from_millis(500));
+        assert_eq!(unsafe { leave_it_to_the_other(CTRL_CLOSE_EVENT) }, 1);
+        assert!(begin.elapsed() >= Duration::from_secs(1));
     }
 }

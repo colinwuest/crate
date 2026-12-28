@@ -5,19 +5,21 @@ use acre_client::net::Network;
 use acre_client::state::State;
 use acre_client::window::App;
 use acre_client::{audio, console, install, keys, pipe, setup, update};
+use acre_update::Source;
 use eframe::egui;
+use std::process::ExitCode;
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
 
-fn main() -> eframe::Result {
+fn main() -> eframe::Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let given = |name: &str| args.iter().any(|a| a == name);
     let program = std::env::current_exe().unwrap_or_default();
     if given("--uninstall") {
-        return setup::uninstall(given("--quiet"));
+        return Ok(setup::uninstall(install::Places::usual(), given("--quiet")));
     }
     if given("--test-voice") {
-        std::process::exit(i32::from(console::main().is_err()));
+        return Ok(console::main());
     }
     if install::is_setup(&program) {
         return setup::install(program, given("--quiet"));
@@ -32,9 +34,10 @@ fn main() -> eframe::Result {
     let connect = (config.connect_on_start || given("--connect")) && !config.server.is_empty();
     // One attempt only: if the new version cannot start, there must be no loop.
     let mut update_trouble = None;
-    if config.automatic_updates && !cfg!(debug_assertions) && !given("--after") {
+    let releases = Source::usual().unwrap_or_default();
+    if config.automatic_updates && releases.is_some() && !given("--after") {
         match update::apply_and_restart(&program, connect) {
-            Ok(true) => return Ok(()),
+            Ok(true) => return Ok(ExitCode::SUCCESS),
             Ok(false) => {}
             Err(e) => update_trouble = Some(format!("The update could not be installed: {e:#}")),
         }
@@ -43,12 +46,7 @@ fn main() -> eframe::Result {
         eprintln!("{e:#}");
     }
     let mut state = State::new(config, Some(path));
-    if let Some(t) = trouble {
-        state.warn(t);
-    }
-    if let Some(t) = update_trouble {
-        state.warn(t);
-    }
+    trouble.into_iter().chain(update_trouble).for_each(|t| state.warn(t));
     let state = state.shared();
     audio::start(state.clone());
     keys::start(state.clone());
@@ -64,7 +62,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([340.0, 420.0]),
         ..Default::default()
     };
-    let update = update::start(state.clone(), program.clone());
+    let update = update::start(state.clone(), program.clone(), releases);
     let app = App::new(program, state, network, update);
-    eframe::run_native("CRATE", options, Box::new(|_| Ok(Box::new(app))))
+    eframe::run_native("CRATE", options, Box::new(|_| Ok(Box::new(app)))).map(|()| ExitCode::SUCCESS)
 }

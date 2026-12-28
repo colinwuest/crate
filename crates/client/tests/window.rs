@@ -423,6 +423,12 @@ fn trouble_with_the_connection() {
     ann.click("Cancel");
     ann.wait_for("Your name");
 
+    // On the way back.
+    ann.state.lock().drops = 1;
+    ann.state.lock().link = Link::Connecting;
+    ann.look();
+    assert!(ann.sees("Reconnecting to 127.0.0.1"));
+
     // Never been there.
     ann.state.lock().drops = 0;
     ann.state.lock().link = Link::Connecting;
@@ -517,6 +523,16 @@ fn the_installer_tells_what_went_wrong() {
     window.get_by_label("Close").click();
     let window = install(Some(Ok(PathBuf::from("missing.exe"))));
     assert!(window.query_by_label_contains("missing.exe is missing").is_some());
+    // Both are clicked with the window still there.
+    let mut window = install(Some(Err(anyhow::anyhow!("no"))));
+    window.get_by_label("Close").click();
+    window.run_steps(2);
+    let (_working, results) = std::sync::mpsc::channel();
+    let mut window =
+        Harness::builder().build_ui_state(|ui, w: &mut setup::Window| w.show(ui), setup::Window::new(results));
+    std::thread::sleep(Duration::from_millis(1250));
+    window.run_steps(2);
+    assert!(window.query_by_label("Installing…").is_some(), "it takes as long as it takes");
     let window = install(None);
     assert!(window.query_by_label_contains("stopped unexpectedly").is_some());
 }
@@ -535,6 +551,10 @@ fn installs_starts_and_removes_itself() {
         command.args(arguments).env("CRATE_INSTALL_ROOT", &root).env("APPDATA", root.join("settings"));
         command.env("CRATE_PIPES", format!("crate_itself_{}", std::process::id())).spawn().unwrap()
     };
+    // Something is where it belongs.
+    std::fs::write(root.join("CRATE"), "").unwrap();
+    assert!(!run(&setup, &["--quiet"]).wait().unwrap().success());
+    std::fs::remove_file(root.join("CRATE")).unwrap();
     // As by a double-click: this shows a window, and starts what it has installed.
     // Computers without graphics, such as those that build releases, cannot show it.
     let mut first = run(&setup, &[]);
@@ -549,10 +569,17 @@ fn installs_starts_and_removes_itself() {
     std::fs::create_dir_all(&settings).unwrap();
     let config = format!("server = \"{server}\"\nname = \"Ann\"\npassword = \"sesame\"\n");
     std::fs::write(settings.join("config.toml"), config).unwrap();
+    // The first start of a new version, which cannot bring along everything.
+    let text = root.join("CRATE/LICENSE.txt");
+    std::fs::remove_file(&text).unwrap();
+    std::fs::create_dir(&text).unwrap();
+    let registry = windows_registry::CURRENT_USER.create(r"Software\crate-try-out").unwrap();
+    registry.set_string("DisplayVersion", "0.0.1").unwrap();
     // One that has ended, so that there is nothing to wait for.
     let mut second = run(&program, &["--after", &first.id().to_string(), "--connect"]);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(second.try_wait().unwrap().is_none(), graphics, "it is running");
+    std::fs::remove_dir(&text).unwrap();
     // It has to be recognised whatever the server is called.
     let title: Vec<u16> = "CRATE - Our server\0".encode_utf16().collect();
     let window = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr()) };
@@ -569,6 +596,130 @@ fn installs_starts_and_removes_itself() {
     assert!(run(&program, &["--uninstall", "--quiet"]).wait().unwrap().success());
     assert!(!root.join("CRATE").exists() && !root.join("CRATE.lnk").exists());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The real program again: downloads a new version, and becomes it at the next start.
+#[test]
+fn updates_itself() {
+    let folder = std::env::temp_dir().join(format!("crate-becomes-{}", std::process::id()));
+    let settings = folder.join("settings/crate-voice");
+    std::fs::create_dir_all(&settings).unwrap();
+    let program = folder.join(install::PROGRAM);
+    std::fs::copy(env!("CARGO_BIN_EXE_crate-voice"), &program).unwrap();
+    let mut new = std::fs::read(&program).unwrap();
+    new.extend(b"VERSION=999.0.0");
+    let offered = folder.join(acre_update::SETUP);
+    std::fs::write(&offered, &new).unwrap();
+    let release = toml::to_string(&acre_update::describe("999.0.0", &[&offered]).unwrap()).unwrap().into_bytes();
+    std::fs::remove_file(offered).unwrap();
+    let (sign, key) = acre_dummy::signer();
+    std::fs::write(folder.join("key"), key).unwrap();
+    let releases = acre_dummy::site(std::collections::BTreeMap::from([
+        ("/latest/download/update.toml.sig".to_owned(), sign(&release)),
+        ("/latest/download/update.toml".to_owned(), release),
+        (format!("/download/v999.0.0/{}", acre_update::SETUP), new.clone()),
+    ]));
+    let run = || {
+        let mut command = std::process::Command::new(&program);
+        command.env("CRATE_INSTALL_ROOT", folder.join("elsewhere")).env("APPDATA", folder.join("settings"));
+        command.env("CRATE_RELEASES", &releases).env("CRATE_RELEASES_KEY", folder.join("key"));
+        command.env("CRATE_PIPES", format!("crate_becomes_{}", std::process::id())).spawn().unwrap()
+    };
+    let wait = |what: &str, there: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        while !there() {
+            assert!(start.elapsed() < Duration::from_secs(20), "waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Settings that cannot be read are no reason not to start.
+    std::fs::write(settings.join("config.toml"), "name = 5").unwrap();
+    let mut first = run();
+    let downloaded = folder.join("crate-update-999.0.0.exe");
+    let mut graphics = true;
+    wait("the download", &mut || {
+        // Computers without graphics cannot show its window, and then it ends.
+        graphics = first.try_wait().unwrap().is_none();
+        downloaded.exists() || !graphics
+    });
+    if !graphics {
+        println!("without a window");
+        std::fs::write(&downloaded, &new).unwrap();
+    }
+    let end = |child: &mut std::process::Child| {
+        wait("the end", &mut || {
+            install::close_running(&program);
+            child.try_wait().unwrap().is_some()
+        });
+        assert_eq!(child.wait().unwrap().success(), graphics);
+    };
+    end(&mut first);
+
+    // Something else holds on to it: this time it stays as it is.
+    let hold = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::File::options().read(true), 1)
+        .open(&downloaded)
+        .unwrap();
+    let mut second = run();
+    std::thread::sleep(Duration::from_secs(1));
+    end(&mut second);
+    assert!(std::fs::read(&program).unwrap() != new);
+    drop(hold);
+
+    // It ends by itself, and the new version runs in its place.
+    assert!(run().wait().unwrap().success());
+    assert!(std::fs::read(&program).unwrap() == new && !downloaded.exists());
+    wait("the new version to end", &mut || {
+        install::close_running(&program);
+        std::fs::remove_file(&program).is_ok()
+    });
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Started without a server to go to, the test voice says so and ends.
+#[test]
+fn the_test_voice_needs_a_server() {
+    let folder = std::env::temp_dir().join(format!("crate-voiceless-{}", std::process::id()));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_crate-voice"))
+        .arg("--test-voice")
+        .env("APPDATA", &folder)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("connect to your server first"));
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn what_the_keyboard_does() {
+    let runtime = Runtime::new().unwrap();
+    let (server, _stop) = serve(&runtime);
+    // Of whom nothing is known, not even the country.
+    let _bob = join(&runtime, server, "Bob");
+    let mut ann = Robot::new(Config {
+        name: "Ann".into(),
+        server: server.to_string(),
+        password: "sesame".into(),
+        ..Config::default()
+    });
+    ann.click("Connect");
+    ann.wait_for("Bob");
+    ann.window.get_by_label("Settings").focus();
+    ann.look();
+    ann.window.key_press(egui::Key::Enter);
+    ann.look();
+    ann.wait_for("Close settings");
+    // Percentages can be typed.
+    let sliders = ann.window.get_all_by_role(egui::accesskit::Role::SpinButton);
+    let volume = sliders.into_iter().next().expect("a number to change");
+    volume.click();
+    ann.look();
+    ann.window.event(egui::Event::Text("50%".into()));
+    ann.look();
+    ann.window.key_press(egui::Key::Enter);
+    ann.look();
+    let c = ann.config();
+    assert!([c.volume, c.acre_global_volume].contains(&0.5) || format!("{c:?}").contains("0.5"), "{c:?}");
 }
 
 #[test]

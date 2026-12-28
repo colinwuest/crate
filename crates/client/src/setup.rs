@@ -4,6 +4,7 @@ use crate::install::{self, Places};
 use crate::theme;
 use eframe::egui;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -19,31 +20,30 @@ pub fn logo(ctx: &egui::Context) -> egui::TextureHandle {
     ctx.load_texture("logo", image, egui::TextureOptions::LINEAR)
 }
 
-pub fn uninstall(quiet: bool) -> eframe::Result {
-    if quiet || install::ask("Remove CRATE from this PC?\n\nYour settings are kept.") {
-        let result = Places::usual().and_then(|p| install::uninstall(&p));
-        finish(quiet, result.map(|()| "CRATE has been removed."));
+pub fn uninstall(places: anyhow::Result<Places>, quiet: bool) -> ExitCode {
+    if !quiet && !install::ask("Remove CRATE from this PC?\n\nYour settings are kept.") {
+        return ExitCode::SUCCESS;
     }
-    Ok(())
+    let result = places.and_then(|p| install::uninstall(&p));
+    finish(quiet, result.map(|()| "CRATE has been removed."))
 }
 
-fn finish(quiet: bool, result: anyhow::Result<&str>) {
+fn finish(quiet: bool, result: anyhow::Result<&str>) -> ExitCode {
     let failed = result.is_err();
     let text = result.map_or_else(|e| format!("That did not work: {e:#}"), str::to_owned);
     if !quiet {
         install::tell(&text);
     } else if failed {
         eprintln!("{text}");
-        std::process::exit(1);
     }
+    ExitCode::from(u8::from(failed))
 }
 
 /// Installs without questions, then starts what was installed.
-pub fn install(source: PathBuf, quiet: bool) -> eframe::Result {
+pub fn install(source: PathBuf, quiet: bool) -> eframe::Result<ExitCode> {
     let work = move || Places::usual().and_then(|p| install::install(&p, &source).map(|()| p.program()));
     if quiet {
-        finish(true, work().map(|_| ""));
-        return Ok(());
+        return Ok(finish(true, work().map(|_| "")));
     }
     let (done, result) = channel();
     std::thread::spawn(move || done.send(work()));
@@ -57,7 +57,7 @@ pub fn install(source: PathBuf, quiet: bool) -> eframe::Result {
         ..Default::default()
     };
     let window = Window::new(result);
-    eframe::run_native("CRATE Setup", options, Box::new(|_| Ok(Box::new(window))))
+    eframe::run_native("CRATE Setup", options, Box::new(|_| Ok(Box::new(window)))).map(|()| ExitCode::SUCCESS)
 }
 
 pub struct Window {
