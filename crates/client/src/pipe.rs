@@ -4,12 +4,13 @@
 use crate::state::Shared;
 use anyhow::{bail, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Pipes::*;
+use windows_sys::Win32::System::IO::CancelIoEx;
 
 #[derive(Clone)]
 pub struct Names {
@@ -35,6 +36,9 @@ const BUFFER: usize = 10_240;
 /// The game reads into a buffer of this size; longer messages would arrive in pieces.
 const GAME_LIMIT: usize = 4096;
 const MAX_MESSAGE: usize = 1 << 20;
+/// During a mission the game says something every two seconds. It does not hang up when the
+/// mission ends, so going quiet is how one notices.
+const SILENCE: Duration = Duration::from_secs(6);
 
 struct Pipe(HANDLE);
 unsafe impl Send for Pipe {}
@@ -78,6 +82,11 @@ impl Pipe {
                 _ => false, // listening
             }
         }
+    }
+
+    /// Ends a `read` that is waiting in another thread.
+    fn stop_reading(&self) {
+        unsafe { CancelIoEx(self.0, std::ptr::null()) };
     }
 
     fn hang_up(&self) {
@@ -154,12 +163,16 @@ fn serve(state: &Shared, names: &Names, stop: &AtomicBool) -> Result<()> {
         from_us.set_blocking(true);
         to_us.set_blocking(true);
         let (sender, receiver) = sync_channel::<String>(4096);
+        let (heard, news) = channel();
         std::thread::scope(|scope| {
             scope.spawn(|| write_all(&from_us, receiver));
+            scope.spawn(|| watch(&to_us, news));
             state.lock().on_game_connected(sender);
             while let Some(message) = to_us.read() {
+                let _ = heard.send(());
                 state.lock().on_game_message(&message);
             }
+            drop(heard);
             // Drops the sender, and frees a writer stuck on a game that stopped reading.
             state.lock().on_game_disconnected();
             from_us.hang_up();
@@ -169,6 +182,17 @@ fn serve(state: &Shared, names: &Names, stop: &AtomicBool) -> Result<()> {
         to_us.set_blocking(false);
     }
     Ok(())
+}
+
+/// Stops reading from a game that has gone quiet.
+fn watch(pipe: &Pipe, news: Receiver<()>) {
+    loop {
+        match news.recv_timeout(SILENCE) {
+            Ok(()) => {}
+            Err(RecvTimeoutError::Timeout) => pipe.stop_reading(),
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
 }
 
 fn write_all(pipe: &Pipe, messages: Receiver<String>) {

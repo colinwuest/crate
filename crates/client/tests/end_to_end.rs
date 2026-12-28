@@ -89,6 +89,16 @@ impl Game {
         wait_for(start, || self.poll().filter(|m| m.starts_with(start)))
     }
 
+    /// What the mod does at the start of a mission when the line was cut since the last one.
+    fn again(self, names: &pipe::Names) -> Self {
+        let Self::Real(_) = &self else { return Self::stand_in(names) };
+        self.call("0");
+        wait_for("the end of the old line", || (self.call("3") == "_JERR_FALSE").then_some(()));
+        self.call("1");
+        wait_for("a new line", || (self.call("0") == "1").then_some(()));
+        self
+    }
+
     fn quit(self) {
         if let Self::Real(_) = self {
             self.call("1");
@@ -348,7 +358,35 @@ fn a_session() {
     });
     let server = wait_for("port", || serve(&runtime, address, &identity));
     let there = |p: &Player| p.state.lock().online().is_some_and(|o| o.my_channel() == 2);
-    wait_for("return to the mission", || (there(&alice) && there(&bob)).then_some(()));
+    wait_for("return to the mission", || {
+        alice_game.send("ping:");
+        bob_game.send("ping:");
+        std::thread::sleep(Duration::from_millis(50));
+        (there(&alice) && there(&bob)).then_some(())
+    });
+
+    // The mission is over. The games just fall silent, and while people choose their slots
+    // for the next one, everybody hears everybody.
+    wait_for("the end of the mission", || (alice.channel() == 0 && bob.channel() == 0).then_some(()));
+    bob.hold_talk_key(true);
+    let (l, r) = listen(&mut bob, &alice, 60);
+    assert!(l > 3000.0 && (l - r).abs() < 1.0, "slotting: {l} {r}");
+    // Also during the briefing, until the mission starts.
+    let mut alice_game = alice_game.again(&alice_pipes);
+    alice_game.send("setSoundSystemMasterOverride:1,");
+    alice_game.send("ping:");
+    alice_game.expect("pong:");
+    wait_for("both in one channel", || {
+        bob.state.lock().join(alice.channel(), String::new());
+        std::thread::sleep(Duration::from_millis(50));
+        (alice.channel() == 1 && bob.channel() == 1).then_some(())
+    });
+    let (l, r) = listen(&mut bob, &alice, 60);
+    assert!(l > 3000.0 && (l - r).abs() < 1.0, "briefing: {l} {r}");
+    alice_game.send("setSoundSystemMasterOverride:0,");
+    listen(&mut bob, &alice, 20);
+    assert_eq!(listen(&mut bob, &alice, 20), (0.0, 0.0), "the mission has started");
+    bob.hold_talk_key(false);
 
     // Alice's game ends and starts again.
     alice_game.quit();

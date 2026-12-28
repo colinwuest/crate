@@ -3,6 +3,8 @@
 ## 0.1.3
 
 - A new logo: a crate under a parachute that is also radio waves.
+- After a mission, everybody hears everybody again while choosing slots for the next one, and
+  is back in the channel they came from. Until now that only happened when Arma was closed.
 - If nobody answers at an address, it says so.
 
 ## 0.1.2
