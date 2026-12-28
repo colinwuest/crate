@@ -67,13 +67,24 @@ fn main() -> eframe::Result {
     let theme = if arguments.get(1).is_some_and(|t| t == "dark") { egui::Theme::Dark } else { egui::Theme::Light };
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let channel = |name: &str, password: &str| ChannelConfig { name: name.into(), password: password.into() };
+    let channel = |name: &str, password: &str| ChannelConfig {
+        name: name.into(),
+        password: password.into(),
+        ..Default::default()
+    };
     let config = acre_server::Config {
         listen: ([127, 0, 0, 1], 0).into(),
         name: "Example Group".into(),
         password: String::new(),
         voice_activation: screen != "strict",
-        channels: vec![channel("Lobby", ""), channel("ACRE", ""), channel("Staff", "secret")],
+        channels: vec![
+            ChannelConfig { symbol: "🏠".into(), ..channel("Lobby", "") },
+            ChannelConfig { symbol: "📻".into(), ..channel("ACRE", "") },
+            ChannelConfig { symbol: "🎓".into(), ..channel("Training", "") },
+            ChannelConfig { symbol: "🚁".into(), inside: "Training".into(), ..channel("Pilots", "") },
+            ChannelConfig { symbol: "✚".into(), inside: "Training".into(), ..channel("Medics", "") },
+            ChannelConfig { symbol: "⭐".into(), ..channel("Staff", "secret") },
+        ],
         ..Default::default()
     };
     let guard = runtime.enter();

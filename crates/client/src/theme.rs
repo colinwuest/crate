@@ -98,6 +98,11 @@ fn fonts(folder: &Path) -> egui::FontDefinitions {
             fonts.font_data.insert(file.into(), Arc::new(egui::FontData::from_owned(data)));
             names.insert(0, file.into());
         }
+        // Has many symbols that the others lack.
+        if let Ok(data) = std::fs::read(folder.join("seguisym.ttf")) {
+            fonts.font_data.insert("seguisym.ttf".into(), Arc::new(egui::FontData::from_owned(data)));
+            names.push("seguisym.ttf".into());
+        }
         fonts.families.insert(family, names);
     }
     fonts

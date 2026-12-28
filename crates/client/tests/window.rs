@@ -121,7 +121,8 @@ fn serve_with(runtime: &Runtime, channels: &[(&str, &str)]) -> (SocketAddr, toki
 }
 
 fn named(channels: &[(&str, &str)]) -> Vec<ChannelConfig> {
-    let channel = |(n, p): &(&str, &str)| ChannelConfig { name: (*n).into(), password: (*p).into() };
+    let channel =
+        |(n, p): &(&str, &str)| ChannelConfig { name: (*n).into(), password: (*p).into(), ..Default::default() };
     channels.iter().map(channel).collect()
 }
 

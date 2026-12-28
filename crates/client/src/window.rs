@@ -239,22 +239,29 @@ impl App {
     fn channels(&mut self, ui: &mut egui::Ui, c: &mut Config, v: &View) {
         let Some((me, _, channels, users)) = &v.online else { return };
         let here = users.iter().find(|r| r.user.id == *me).map(|r| r.user.channel);
-        for channel in channels {
-            let mut people: Vec<_> = users.iter().filter(|r| r.user.channel == channel.id).collect();
-            people.sort_by_key(|r| r.user.name.to_lowercase());
+        // What is inside another is on the same card.
+        for group in channels.chunk_by(|_, next| next.depth > 0) {
             let look = look(ui);
             let frame = egui::Frame::new().fill(look.card).stroke((1.0, look.line)).corner_radius(10).inner_margin(4);
             frame.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                if channel_name(ui, channel, here == Some(channel.id), people.len()) {
-                    if channel.locked {
-                        self.password_for = Some((channel.clone(), String::new()));
-                    } else {
-                        self.state.lock().join(channel.id, String::new());
-                    }
-                }
-                for row in people {
-                    self.person(ui, c, row, row.user.id == *me);
+                for channel in group {
+                    let mut people: Vec<_> = users.iter().filter(|r| r.user.channel == channel.id).collect();
+                    people.sort_by_key(|r| r.user.name.to_lowercase());
+                    let left = 18 * channel.depth.min(6) as i8;
+                    let room = egui::Frame::new().inner_margin(egui::Margin { left, ..Default::default() });
+                    room.show(ui, |ui| {
+                        if channel_name(ui, channel, here == Some(channel.id), people.len()) {
+                            if channel.locked {
+                                self.password_for = Some((channel.clone(), String::new()));
+                            } else {
+                                self.state.lock().join(channel.id, String::new());
+                            }
+                        }
+                        for row in people {
+                            self.person(ui, c, row, row.user.id == *me);
+                        }
+                    });
                 }
             });
         }
@@ -621,15 +628,16 @@ fn channel_name(ui: &mut egui::Ui, channel: &Channel, here: bool, people: usize)
         FontId::proportional(13.0),
         look.weak,
     );
-    let room = count.left() - rect.left() - 90.0;
+    let mut left = rect.left() + 10.0;
+    if let Some(symbol) = channel.symbol {
+        p.text(pos2(left + 9.0, middle), egui::Align2::CENTER_CENTER, symbol, FontId::proportional(15.0), look.text);
+        left += 25.0;
+    }
+    let room = count.left() - left - 80.0;
     let text = p.layout_no_wrap(channel.name.clone(), theme::strong(14.0), look.text);
-    let end = rect.left() + 10.0 + text.size().x.min(room);
+    let end = left + text.size().x.min(room);
     let clip = Rect::from_min_max(rect.min, pos2(end, rect.bottom()));
-    p.with_clip_rect(clip.intersect(ui.clip_rect())).galley(
-        pos2(rect.left() + 10.0, middle - text.size().y / 2.0),
-        text,
-        look.text,
-    );
+    p.with_clip_rect(clip.intersect(ui.clip_rect())).galley(pos2(left, middle - text.size().y / 2.0), text, look.text);
     if channel.locked {
         theme::icon(p, Icon::Lock, pos2(end + 14.0, middle - 1.0), look.weak, false);
     }

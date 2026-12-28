@@ -9,7 +9,11 @@ use std::time::{Duration, Instant};
 use tokio::net::UdpSocket;
 
 fn config() -> Config {
-    let channel = |name: &str, password: &str| ChannelConfig { name: name.into(), password: password.into() };
+    let channel = |name: &str, password: &str| ChannelConfig {
+        name: name.into(),
+        password: password.into(),
+        ..Default::default()
+    };
     Config {
         listen: ([127, 0, 0, 1], 0).into(),
         password: "sesame".into(),

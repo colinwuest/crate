@@ -46,11 +46,15 @@ pub struct Config {
 pub struct ChannelConfig {
     pub name: String,
     pub password: String,
+    /// Name of the channel this one is in, further up in the list; empty for none.
+    pub inside: String,
+    /// One character to show before the name, such as an emoji.
+    pub symbol: String,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        let channel = |name: &str| ChannelConfig { name: name.into(), password: String::new() };
+        let channel = |name: &str| ChannelConfig { name: name.into(), ..Default::default() };
         Self {
             name: "CRATE".into(),
             listen: SocketAddr::from(([0, 0, 0, 0], DEFAULT_PORT)),
@@ -98,12 +102,42 @@ impl Config {
         let path = folder.join("server.toml");
         if path.exists() {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            return toml::from_str(&text).with_context(|| format!("in {}", path.display()));
+            let config: Self = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+            config.channel_list().with_context(|| format!("in {}", path.display()))?;
+            return Ok(config);
         }
         let config = Self::default();
         write_private(&path, toml::to_string_pretty(&config)?.as_bytes())?;
         println!("Wrote a starter configuration to {}", path.display());
         Ok(config)
+    }
+
+    /// The channels as clients get them, each followed by those inside it. Their ids are
+    /// their places in the configuration.
+    fn channel_list(&self) -> Result<Vec<Channel>> {
+        let mut list: Vec<Channel> = Vec::new();
+        for (id, c) in self.channels.iter().enumerate() {
+            let mut symbol = tidy_name(&c.symbol).chars().collect::<Vec<_>>().into_iter();
+            let (symbol, more) = (symbol.next(), symbol.next());
+            if more.is_some() {
+                bail!("the symbol of channel \"{}\" has to be a single character", c.name);
+            }
+            let (mut place, mut depth) = (list.len(), 0);
+            if !c.inside.is_empty() {
+                let around = list.iter().position(|o| o.name == c.inside).with_context(|| {
+                    format!("channel \"{}\" is inside \"{}\", but no channel before it has that name", c.name, c.inside)
+                })?;
+                depth = list[around].depth.saturating_add(1);
+                let after = list[around + 1..].iter().position(|o| o.depth < depth);
+                place = after.map_or(list.len(), |n| around + 1 + n);
+            }
+            let locked = !c.password.is_empty();
+            list.insert(place, Channel { id: id as u16, name: c.name.clone(), locked, depth, symbol });
+        }
+        if list.is_empty() {
+            bail!("the configuration needs at least one channel");
+        }
+        Ok(list)
     }
 }
 
@@ -140,6 +174,7 @@ struct Peer {
 
 struct Shared {
     config: Config,
+    channels: Vec<Channel>,
     /// And the last id given out.
     peers: RwLock<(BTreeMap<u16, Peer>, u16)>,
     doorman: Mutex<Doorman>,
@@ -184,9 +219,7 @@ pub struct Server {
 impl Server {
     /// Must be called within a Tokio runtime.
     pub fn bind(config: Config, identity: &Identity) -> Result<Self> {
-        if config.channels.is_empty() {
-            bail!("the configuration needs at least one channel");
-        }
+        let channels = config.channel_list()?;
         #[allow(deprecated)] // post-quantum key exchange would need a C toolchain
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut tls = rustls::ServerConfig::builder_with_provider(provider)
@@ -227,7 +260,12 @@ impl Server {
         let endpoint = Endpoint::new(quinn::EndpointConfig::default(), Some(quic), socket, runtime)?;
         Ok(Self {
             endpoint,
-            shared: Arc::new(Shared { config, peers: RwLock::new((BTreeMap::new(), 0)), doorman: Default::default() }),
+            shared: Arc::new(Shared {
+                config,
+                channels,
+                peers: RwLock::new((BTreeMap::new(), 0)),
+                doorman: Default::default(),
+            }),
         })
     }
 
@@ -557,7 +595,6 @@ fn admit(shared: &Shared, connection: &Connection, control: mpsc::Sender<Bytes>,
     let about = Person { id, country: None, quality: None };
     let peer = Peer { user: user.clone(), about, news: false, control, connection: connection.clone() };
     Shared::everyone(peers, &ToClient::Joined(user.clone()));
-    let channels = shared.config.channels.iter().enumerate();
     let welcome = ToClient::Welcome {
         id,
         server: shared.config.name.clone(),
@@ -565,9 +602,7 @@ fn admit(shared: &Shared, connection: &Connection, control: mpsc::Sender<Bytes>,
             voice_bits: shared.config.voice_kbps.clamp(24, 160) * 1000,
             voice_activation: shared.config.voice_activation,
         },
-        channels: channels
-            .map(|(i, c)| Channel { id: i as u16, name: c.name.clone(), locked: !c.password.is_empty() })
-            .collect(),
+        channels: shared.channels.clone(),
         users: peers.values().map(|p| p.user.clone()).chain([user]).collect(),
         people: peers.values().map(|p| p.about).collect(),
     };
@@ -696,6 +731,40 @@ mod tests {
     }
 
     #[test]
+    fn channels_can_be_inside_others() {
+        let list = |text: &str| {
+            let config: Config = toml::from_str(text).unwrap();
+            config.channel_list().map_err(|e| format!("{e:#}"))
+        };
+        let nested = r#"
+            channels = [
+                { name = "Lobby", symbol = "🏠" },
+                { name = "Operations", symbol = " ⚔\uFE0F" },
+                { name = "Alpha", inside = "Operations" },
+                { name = "Staff", password = "x" },
+                { name = "Bravo", inside = "Operations" },
+                { name = "Alpha 1", inside = "Alpha" },
+            ]"#;
+        let shown: Vec<_> = list(nested).unwrap().into_iter().map(|c| (c.id, c.name, c.depth, c.symbol)).collect();
+        let expected = [
+            (0, "Lobby", 0, Some('🏠')),
+            (1, "Operations", 0, Some('⚔')),
+            (2, "Alpha", 1, None),
+            (5, "Alpha 1", 2, None),
+            (4, "Bravo", 1, None),
+            (3, "Staff", 0, None),
+        ];
+        assert_eq!(shown, expected.map(|(id, name, depth, symbol)| (id, name.to_owned(), depth, symbol)));
+        for (bad, why) in [
+            ("channels = []", "at least one"),
+            ("channels = [{ name = \"A\", inside = \"A\" }]", "\"A\" is inside \"A\", but no channel before it"),
+            ("channels = [{ name = \"A\", symbol = \"AB\" }]", "single character"),
+        ] {
+            assert!(list(bad).unwrap_err().contains(why), "{bad}");
+        }
+    }
+
+    #[test]
     fn identity_is_kept_and_never_silently_replaced() {
         let dir = std::env::temp_dir().join(format!("acre-identity-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -717,6 +786,8 @@ mod tests {
         std::fs::write(&path, "max_user = 5").unwrap();
         let error = format!("{:#}", Config::load_or_create(&folder).unwrap_err());
         assert!(error.contains("server.toml") && error.contains("max_user"), "{error}");
+        std::fs::write(&path, "channels = []").unwrap();
+        assert!(Config::load_or_create(&folder).is_err());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

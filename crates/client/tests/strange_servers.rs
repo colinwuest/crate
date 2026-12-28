@@ -33,7 +33,7 @@ fn user(id: u16, channel: u16) -> User {
 }
 
 fn welcome(users: Vec<User>) -> ToClient {
-    let channel = |id: u16, name: &str| Channel { id, name: name.into(), locked: false };
+    let channel = |id: u16, name: &str| Channel { id, name: name.into(), locked: false, depth: 0, symbol: None };
     ToClient::Welcome {
         id: 1,
         server: "Strange".into(),

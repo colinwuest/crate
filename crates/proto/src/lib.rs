@@ -39,6 +39,10 @@ pub struct Channel {
     pub id: u16,
     pub name: String,
     pub locked: bool,
+    /// How many others it is inside of. The one right around it comes before it.
+    pub depth: u8,
+    /// Shown before the name.
+    pub symbol: Option<char>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]

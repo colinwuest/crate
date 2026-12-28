@@ -201,7 +201,7 @@ impl Running {
 
 /// `None` while the port is still being released.
 fn serve(runtime: &tokio::runtime::Runtime, listen: SocketAddr, identity: &Identity) -> Option<Running> {
-    let channel = |n: &str, p: &str| ChannelConfig { name: n.into(), password: p.into() };
+    let channel = |n: &str, p: &str| ChannelConfig { name: n.into(), password: p.into(), ..Default::default() };
     let config = acre_server::Config {
         listen,
         password: "sesame".into(),
