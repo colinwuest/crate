@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: |
-          rustup toolchain install $env:RUST --profile minimal --component clippy,rustfmt
+          rustup toolchain install $env:RUST --profile minimal --component clippy,rustfmt,llvm-tools
           rustup default $env:RUST
       - uses: Swatinem/rust-cache@v2
       - name: Formatting
@@ -38,8 +38,13 @@ jobs:
         run: |
           & tools/speech.ps1 "$env:RUNNER_TEMP\speech.wav"
           "ACRE_SPEECH_WAV=$env:RUNNER_TEMP\speech.wav" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Tests
-        run: cargo test --locked --workspace
+      - run: cargo install cargo-llvm-cov --locked
+      - name: Tests, and how much of the code they run
+        # Less than at home: there is no sound card, and no graphics for the real window.
+        run: |
+          cargo llvm-cov --locked --workspace --exclude acre-oracle --lcov --output-path "$env:RUNNER_TEMP/lcov.info"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/coverage.py "$env:RUNNER_TEMP/lcov.info" 93
       - name: Licences of libraries
         run: |
           python tools/third-party.py x86_64-pc-windows-msvc "$env:RUNNER_TEMP/THIRD-PARTY.txt"

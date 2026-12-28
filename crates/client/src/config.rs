@@ -204,4 +204,27 @@ mod tests {
         assert_eq!(Config::load(&new.join("config.toml")).0.name, "first");
         std::fs::remove_dir_all(base).unwrap();
     }
+
+    #[test]
+    fn settings_are_kept_and_damage_is_noticed() {
+        let folder = std::env::temp_dir().join(format!("crate-config-{}", std::process::id()));
+        let path = folder.join("new/config.toml");
+        assert_eq!(Config::load(&path), (Config::default(), None));
+        let mut config = Config { name: "Ann".into(), ..Config::default() };
+        let game = Settings { global_volume: 0.5, premix_volume: 0.7, disable_unmute: true, disable_radio_noise: true };
+        config.set_acre(&game);
+        assert_eq!(config.acre(), game);
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path), (config.clone(), None));
+
+        std::fs::write(&path, "name = 5").unwrap();
+        let (fresh, trouble) = Config::load(&path);
+        assert_eq!(fresh, Config::default());
+        assert!(trouble.unwrap().contains("config.broken.toml"));
+        assert_eq!(std::fs::read_to_string(path.with_extension("broken.toml")).unwrap(), "name = 5");
+        // A file where the folder should be.
+        assert!(config.save(&path.with_extension("broken.toml").join("config.toml")).is_err());
+        assert!(Config::folder().ends_with("crate-voice"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

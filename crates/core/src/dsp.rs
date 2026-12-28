@@ -278,3 +278,77 @@ impl Babel {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How much louder a filter makes a tone, in decibels.
+    fn change(mut filter: Filter, frequency: f64) -> f64 {
+        let tone: Vec<f32> = (0..48_000).map(|i| (2.0 * PI * frequency * i as f64 / RATE).sin() as f32 * 0.1).collect();
+        let mut out = tone.clone();
+        filter.process(&mut out);
+        let power = |x: &[f32]| x[24_000..].iter().map(|s| (*s as f64).powi(2)).sum::<f64>();
+        10.0 * (power(&out) / power(&tone)).log10()
+    }
+
+    #[test]
+    fn filters_let_the_right_tones_through() {
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 0.5, "{a} instead of {b}");
+        // 24 dB per octave, and 3 dB at the edge.
+        near(change(Filter::butterworth4(1560.0), 200.0), 0.0);
+        near(change(Filter::butterworth4(1560.0), 1560.0), -3.0);
+        near(change(Filter::butterworth4(1560.0), 3120.0), -24.5);
+        near(change(Filter::low_shelf(1000.0, -10.0), 50.0), -10.0);
+        near(change(Filter::low_shelf(1000.0, -10.0), 10_000.0), 0.0);
+        near(change(Filter::resonant(750.0, 0.97, true), 6000.0), 0.0);
+        near(change(Filter::resonant(4000.0, 2.0, false), 100.0), 0.0);
+        near(change(Filter::resonant(4000.0, 2.0, false), 4000.0), 6.0);
+    }
+
+    fn tone(frequency: f64) -> Vec<i16> {
+        (0..4800).map(|i| ((2.0 * PI * frequency * i as f64 / RATE).sin() * 8000.0) as i16).collect()
+    }
+
+    #[test]
+    fn radios_fade_into_noise() {
+        let through = |quality: f32, noise: bool| {
+            let mut samples = tone(1500.0);
+            Radio::default().process(&mut samples, quality, noise, &mut Rng::new(1));
+            samples
+        };
+        assert!(through(0.0, true).iter().all(|s| *s == 0));
+        assert!(through(f32::NAN, true).iter().all(|s| *s == 0));
+        // Without a voice there is still hiss, more of it when reception is bad.
+        let hiss = |quality: f32| {
+            let mut silence = vec![0i16; 4800];
+            Radio::default().process(&mut silence, quality, true, &mut Rng::new(1));
+            silence.iter().map(|s| (*s as f64).powi(2)).sum::<f64>()
+        };
+        assert!(hiss(0.2) > 2.0 * hiss(1.0) && hiss(1.0) > 0.0);
+        assert_ne!(through(1.0, false), through(0.5, false));
+    }
+
+    #[test]
+    fn volume_moves_smoothly() {
+        let mut samples = vec![10_000i16; 480];
+        volume(&mut samples, 0.0, 1.0);
+        assert!(samples.windows(2).all(|w| (0..=21).contains(&(w[1] - w[0]))));
+        volume(&mut samples, 1.0, f32::NAN);
+        assert!(samples.iter().all(|s| *s == 0));
+        let mut samples = [20_000, -20_000, 1];
+        gain(&mut samples, 2.0);
+        assert_eq!(samples, [i16::MAX, i16::MIN, 2]);
+    }
+
+    #[test]
+    fn babel_keeps_the_rhythm_but_not_the_tone() {
+        let mut samples = tone(3000.0);
+        samples[2400..].fill(0);
+        let before = samples.clone();
+        Babel::default().process(&mut samples);
+        assert_ne!(samples, before);
+        assert!(samples[1000..2000].iter().any(|s| s.abs() > 1000));
+        assert!(samples[3400..].iter().all(|s| s.abs() < 50));
+    }
+}

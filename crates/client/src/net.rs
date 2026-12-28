@@ -261,3 +261,20 @@ async fn voice(state: &Shared, connection: &Connection) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn addresses_in_all_forms() {
+        let found = |a: &'static str| async move { resolve(a).await.map(|a| a.to_string()).unwrap_or_default() };
+        assert_eq!(found(" 127.0.0.1 ").await, format!("127.0.0.1:{DEFAULT_PORT}"));
+        assert_eq!(found("127.0.0.1:99").await, "127.0.0.1:99");
+        assert_eq!(found("[::1]").await, format!("[::1]:{DEFAULT_PORT}"));
+        assert_eq!(found("::1").await, format!("[::1]:{DEFAULT_PORT}"));
+        assert_eq!(found("localhost").await, format!("127.0.0.1:{DEFAULT_PORT}"));
+        assert_eq!(found("localhost:99").await, "127.0.0.1:99");
+        assert_eq!(found("localhost:port").await, "");
+    }
+}

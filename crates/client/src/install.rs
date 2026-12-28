@@ -331,4 +331,42 @@ mod tests {
         assert!(version().is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn the_usual_places_are_the_users_own() {
+        let places = Places::usual().unwrap();
+        assert!(places.folder.ends_with(r"Programs\CRATE"), "{}", places.folder.display());
+        assert!(places.start_menu.is_dir() && places.desktop.is_dir());
+        assert!(places.program().ends_with(PROGRAM));
+    }
+
+    #[test]
+    fn a_failed_replacement_changes_nothing() {
+        let folder = std::env::temp_dir().join(format!("crate-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join(PROGRAM);
+        std::fs::write(&program, "old").unwrap();
+        assert!(replace(&program, &folder.join("missing")).is_err());
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "old");
+        assert!(start(&folder.join("missing"), &[]).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn waits_for_programs_to_end() {
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let begin = Instant::now();
+        wait_for(child.id(), Duration::from_millis(200));
+        assert!(begin.elapsed() >= Duration::from_millis(190));
+        assert!(program_of(child.id()).unwrap().to_string_lossy().to_lowercase().ends_with("ping.exe"));
+        child.kill().unwrap();
+        wait_for(child.id(), Duration::from_secs(20));
+        child.wait().unwrap();
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        assert_eq!(program_of(0), None);
+    }
 }

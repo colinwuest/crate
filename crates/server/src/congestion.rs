@@ -64,3 +64,21 @@ impl Controller for Floored {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losses_never_leave_less_than_voices_need() {
+        let now = Instant::now();
+        let mut c = Arc::new(RoomForVoices::default()).build(now, 1200);
+        assert!(c.initial_window() >= FLOOR);
+        for _ in 0..100 {
+            c.on_congestion_event(now, now, true, 1200);
+        }
+        c.on_mtu_update(1400);
+        assert_eq!((c.window(), c.clone_box().window(), c.metrics().congestion_window), (FLOOR, FLOOR, FLOOR));
+        assert!(c.into_any().is::<Floored>());
+    }
+}

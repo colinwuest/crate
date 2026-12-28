@@ -161,7 +161,6 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use ring::signature::KeyPair;
-    use std::io::{BufRead, BufReader};
 
     fn keys() -> signature::Ed25519KeyPair {
         let random = ring::rand::SystemRandom::new();
@@ -182,29 +181,6 @@ mod tests {
         Version::current();
     }
 
-    /// A stand-in for GitHub on this machine.
-    fn serve(files: BTreeMap<String, Vec<u8>>) -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut request = String::new();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                reader.read_line(&mut request).unwrap();
-                let mut line = String::new();
-                while reader.read_line(&mut line).unwrap() > 2 {
-                    line.clear();
-                }
-                let path = request.split(' ').nth(1).unwrap();
-                let (status, body) = files.get(path).map_or(("404 Not Found", &b""[..]), |b| ("200 OK", b));
-                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                let _ = stream.write_all(&[head.as_bytes(), body].concat());
-            }
-        });
-        format!("http://{address}")
-    }
-
     #[test]
     fn only_what_was_signed_gets_in() {
         let folder = std::env::temp_dir().join(format!("crate-update-{}", std::process::id()));
@@ -216,7 +192,7 @@ mod tests {
         let ours = keys();
         let seal = ours.sign(&text).as_ref().to_vec();
         let site = |text: &[u8], seal: &[u8], program: Vec<u8>| Source {
-            releases: serve(BTreeMap::from([
+            releases: acre_dummy::site(BTreeMap::from([
                 ("/latest/download/update.toml".into(), text.to_vec()),
                 ("/latest/download/update.toml.sig".into(), seal.to_vec()),
                 (format!("/download/v0.2.0/{SETUP}"), program),

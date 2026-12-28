@@ -10,5 +10,6 @@ publish = false
 acre-proto = { workspace = true }
 anyhow = { workspace = true }
 quinn = { workspace = true }
+ring = "0.17"
 rustls = { workspace = true }
 tokio = { workspace = true }

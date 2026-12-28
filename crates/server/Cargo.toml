@@ -28,3 +28,6 @@ socket2 = "0.6"
 
 [dev-dependencies]
 acre-dummy = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

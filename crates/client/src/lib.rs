@@ -1,4 +1,4 @@
-//! The desktop voice client: everything except its window.
+//! The desktop voice client: everything except how it starts.
 
 pub mod audio;
 pub mod codec;
@@ -16,8 +16,12 @@ pub mod net;
 #[cfg(windows)]
 pub mod pipe;
 pub mod resample;
+#[cfg(windows)]
+pub mod setup;
 pub mod state;
 pub mod stats;
 pub mod test_voice;
 #[cfg(windows)]
 pub mod update;
+#[cfg(windows)]
+pub mod window;

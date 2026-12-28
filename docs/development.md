@@ -24,6 +24,8 @@ The server also builds on Linux:
 | Encoding, compatibility with earlier versions, quality grades | `crates/proto` |
 | Configuration, rate limits, and the server under attack by an imitation client (`crates/dummy`) | `crates/server` |
 | Signatures, damaged downloads, versions | `crates/update` |
+| Every button and setting of the window | `crates/client/tests/window.rs` (Windows) |
+| The server program from start to end | `crates/server/tests/program.rs` |
 | Jitter buffer, levelling, resampling, statistics, settings, flags, installing and removing | `crates/client` |
 | Real server and clients with an imitation game: positions, radios, reconnecting, a lossy line, the test voice | `crates/client/tests` (Windows) |
 
@@ -45,6 +47,27 @@ The end-to-end tests run in real time and take about 20 seconds. Two of them can
   $env:ACRE_ARMA_DLL = "C:\path\to\@acre2\ACRE2Arma_x64.dll"
   cargo test -p acre-client --test end_to_end a_session
   ```
+
+The tests of the window click through it as a person would, without showing it. One test
+installs, starts and removes the real program in a temporary folder, and shows its window
+for a few seconds.
+
+### How much of the code is tested
+
+    cargo install cargo-llvm-cov
+    cargo llvm-cov --workspace --exclude acre-oracle --lcov --output-path lcov.info
+    python tools/coverage.py lcov.info 95 --missing
+
+This counts lines of the program only: the tests themselves, the imitation client, the
+examples and `acre-oracle` are left out, as they would only make the figure look better.
+It was 96 % on a PC. The build on GitHub has no sound card and no graphics, so it asks
+for a little less. What is left is mostly unusual sound formats, message boxes, and what
+happens when Windows itself refuses something.
+
+### Many players
+
+`crates/dummy/examples/load.rs` fills a running server with imitation players, some of
+them talking, and measures what arrives and how late.
 
 ## Comparing with the original plugin
 

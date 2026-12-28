@@ -1,6 +1,6 @@
 //! System-wide keys: the talk key has to work while the game has the keyboard.
 
-use crate::state::Shared;
+use crate::state::{Shared, State};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -55,18 +55,59 @@ pub fn start(state: Shared) {
         loop {
             {
                 let mut s = state.lock();
-                let held = |k: Option<u16>| k.is_some_and(is_down);
-                let c = &s.config;
-                let (talk, mic, sound) = (held(c.talk_key), held(c.mute_microphone_key), held(c.mute_sound_key));
-                s.talk_key_down = talk;
-                let (m, a) = (s.microphone_muted, s.sound_muted);
-                if (mic && !before.0) || (sound && !before.1) {
-                    s.set_muted(m ^ (mic && !before.0), a ^ (sound && !before.1));
-                }
-                before = (mic, sound);
+                before = act(&mut s, before, is_down);
                 s.tick();
             }
             std::thread::sleep(Duration::from_millis(10));
         }
     });
+}
+
+/// Does what the held keys mean. Takes and returns whether those for muting were down.
+fn act(s: &mut State, before: (bool, bool), is_down: impl Fn(u16) -> bool) -> (bool, bool) {
+    let held = |k: Option<u16>| k.is_some_and(&is_down);
+    let c = &s.config;
+    let (talk, mic, sound) = (held(c.talk_key), held(c.mute_microphone_key), held(c.mute_sound_key));
+    s.talk_key_down = talk;
+    let (m, a) = (s.microphone_muted, s.sound_muted);
+    if (mic && !before.0) || (sound && !before.1) {
+        s.set_muted(m ^ (mic && !before.0), a ^ (sound && !before.1));
+    }
+    (mic, sound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn keys_do_what_they_are_set_to() {
+        let config =
+            Config { talk_key: Some(86), mute_microphone_key: Some(77), mute_sound_key: Some(78), ..Config::default() };
+        let mut s = State::new(config, None);
+        let mut before = (false, false);
+        let mut now = |s: &mut State, down: &[u16]| {
+            before = act(s, before, |k| down.contains(&k));
+            (s.talk_key_down, s.microphone_muted, s.sound_muted)
+        };
+        assert_eq!(now(&mut s, &[1, 2]), (false, false, false));
+        assert_eq!(now(&mut s, &[86]), (true, false, false));
+        // Once for each press, however long it is held.
+        assert_eq!(now(&mut s, &[86, 77]), (true, true, false));
+        assert_eq!(now(&mut s, &[77]), (false, true, false));
+        assert_eq!(now(&mut s, &[77, 78]), (false, true, true));
+        assert_eq!(now(&mut s, &[]), (false, true, true));
+        assert_eq!(now(&mut s, &[77]), (false, false, true));
+    }
+
+    #[test]
+    fn keys_have_names() {
+        assert_eq!([4, 5, 6, 0x70, 0x87].map(name), ["Middle mouse", "Mouse 4", "Mouse 5", "F1", "F24"]);
+        assert_eq!(name(0xff), "Key 255");
+        #[cfg(windows)]
+        assert_eq!(name(86), "V");
+        // Whatever is being pressed while this runs.
+        let _ = any_down();
+    }
 }

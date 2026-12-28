@@ -71,4 +71,12 @@ mod tests {
         w[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(parse_wav(&w), None);
     }
+
+    #[test]
+    fn only_16_bits_and_all_of_base64() {
+        assert_eq!(base64_decode("+/+/"), [0xfb, 0xff, 0xbf]);
+        let w = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x08\0data\x04\0\0\0abcd";
+        assert_eq!(parse_wav(w), None);
+        assert_eq!(parse_wav(b"RIFX\0\0\0\0WAVE"), None);
+    }
 }

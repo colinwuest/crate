@@ -119,20 +119,8 @@ where
     f32: FromSample<T>,
 {
     let config: StreamConfig = config.config();
-    let channels = config.channels as usize;
-    let mut resampler = Resampler::new(config.sample_rate, SAMPLE_RATE, 1);
-    let mut microphone = Microphone::new(state.clone())?;
-    let (mut mono, mut converted) = (Vec::new(), Vec::new());
-    let on_data = move |data: &[T], _: &_| {
-        mono.clear();
-        mono.extend(
-            data.chunks_exact(channels).map(|f| f.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / channels as f32),
-        );
-        converted.clear();
-        resampler.process(&mono, &mut converted);
-        microphone.push(&converted);
-    };
-    Ok(device.build_input_stream(config, on_data, on_error(failed), None)?)
+    let mut ear = Capture::new(state, config.channels, config.sample_rate)?;
+    Ok(device.build_input_stream(config, move |data: &[T], _: &_| ear.take(data), on_error(failed), None)?)
 }
 
 fn playback<T>(
@@ -145,30 +133,176 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let config: StreamConfig = config.config();
-    let channels = config.channels as usize;
-    // Layouts the 3D audio knows; on anything else use the first two channels.
-    let outputs = if matches!(channels, 1 | 2 | 4 | 6 | 8) { channels } else { 2 };
-    let mut resampler = Resampler::new(SAMPLE_RATE, config.sample_rate, outputs);
-    let state = state.clone();
-    let mut block = vec![0i16; FRAME * outputs];
-    let (mut floats, mut converted) = (Vec::new(), Vec::new());
-    let mut ready: VecDeque<f32> = VecDeque::new();
-    let on_data = move |data: &mut [T], _: &_| {
-        let frames = data.len() / channels;
-        while ready.len() < frames * outputs {
-            state.lock().render(&mut block, outputs);
-            floats.clear();
-            floats.extend(block.iter().map(|&s| s as f32 / 32_768.0));
-            converted.clear();
-            resampler.process(&floats, &mut converted);
-            ready.extend(&converted);
+    let mut mouth = Playback::new(state, config.channels, config.sample_rate);
+    Ok(device.build_output_stream(config, move |data: &mut [T], _: &_| mouth.fill(data), on_error(failed), None)?)
+}
+
+/// Turns what a device records into what the microphone wants.
+struct Capture {
+    channels: usize,
+    resampler: Resampler,
+    microphone: Microphone,
+    mono: Vec<f32>,
+    converted: Vec<f32>,
+}
+
+impl Capture {
+    fn new(state: &Shared, channels: u16, rate: u32) -> Result<Self> {
+        Ok(Self {
+            channels: channels as usize,
+            resampler: Resampler::new(rate, SAMPLE_RATE, 1),
+            microphone: Microphone::new(state.clone())?,
+            mono: Vec::new(),
+            converted: Vec::new(),
+        })
+    }
+
+    fn take<T: SizedSample>(&mut self, data: &[T])
+    where
+        f32: FromSample<T>,
+    {
+        let share = 1.0 / self.channels as f32;
+        self.mono.clear();
+        let frames = data.chunks_exact(self.channels);
+        self.mono.extend(frames.map(|f| f.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() * share));
+        self.converted.clear();
+        self.resampler.process(&self.mono, &mut self.converted);
+        self.microphone.push(&self.converted);
+    }
+}
+
+/// Makes what is to be heard fit a device.
+struct Playback {
+    state: Shared,
+    channels: usize,
+    /// How many of these get sound.
+    outputs: usize,
+    resampler: Resampler,
+    block: Vec<i16>,
+    floats: Vec<f32>,
+    converted: Vec<f32>,
+    ready: VecDeque<f32>,
+}
+
+impl Playback {
+    fn new(state: &Shared, channels: u16, rate: u32) -> Self {
+        let channels = channels as usize;
+        // Layouts the 3D audio knows; on anything else use the first two channels.
+        let outputs = if matches!(channels, 1 | 2 | 4 | 6 | 8) { channels } else { 2 };
+        Self {
+            state: state.clone(),
+            channels,
+            outputs,
+            resampler: Resampler::new(SAMPLE_RATE, rate, outputs),
+            block: vec![0; FRAME * outputs],
+            floats: Vec::new(),
+            converted: Vec::new(),
+            ready: VecDeque::new(),
         }
-        for frame in data.chunks_mut(channels) {
+    }
+
+    fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T]) {
+        let frames = data.len() / self.channels;
+        while self.ready.len() < frames * self.outputs {
+            self.state.lock().render(&mut self.block, self.outputs);
+            self.floats.clear();
+            self.floats.extend(self.block.iter().map(|&s| s as f32 / 32_768.0));
+            self.converted.clear();
+            self.resampler.process(&self.floats, &mut self.converted);
+            self.ready.extend(&self.converted);
+        }
+        for frame in data.chunks_mut(self.channels) {
             frame.fill(T::EQUILIBRIUM);
-            for s in frame.iter_mut().take(outputs) {
-                *s = T::from_sample(ready.pop_front().unwrap_or(0.0));
+            for s in frame.iter_mut().take(self.outputs) {
+                *s = T::from_sample(self.ready.pop_front().unwrap_or(0.0));
             }
         }
-    };
-    Ok(device.build_output_stream(config, on_data, on_error(failed), None)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Activation, Config};
+    use crate::state::State;
+
+    fn state() -> Shared {
+        let config = Config {
+            activation: Activation::PushToTalk,
+            noise_suppression: false,
+            automatic_gain: false,
+            ..Config::default()
+        };
+        State::new(config, None).shared()
+    }
+
+    #[test]
+    fn any_microphone_will_do() {
+        for (rate, channels) in [(48_000, 1), (44_100, 2), (16_000, 1), (96_000, 6)] {
+            let s = state();
+            let mut ear = Capture::new(&s, channels, rate).unwrap();
+            let frames = rate as usize / 2;
+            let hum: Vec<i16> = (0..frames)
+                .flat_map(|i| {
+                    let value = (i as f32 / rate as f32 * 400.0 * std::f32::consts::TAU).sin() * 16_000.0;
+                    std::iter::repeat_n(value as i16, channels as usize)
+                })
+                .collect();
+            hum.chunks(channels as usize * 441).for_each(|part| ear.take(part));
+            assert!(s.lock().input_level > 0.2, "{rate} Hz: {}", s.lock().input_level);
+        }
+    }
+
+    #[test]
+    fn any_speakers_will_do() {
+        for (rate, channels) in [(48_000, 2), (44_100, 2), (96_000, 8), (48_000, 3), (48_000, 1)] {
+            let s = state();
+            // A click of the game is the simplest thing to hear.
+            {
+                let mut s = s.lock();
+                let (game, _) = std::sync::mpsc::sync_channel(16);
+                s.on_game_connected(game);
+                let wav = "UklGRgAAAABXQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQD//w8";
+                let loud = "AH0Aff".repeat(4000).replace("ff", "8A");
+                s.on_game_message(&format!("loadSound:click,1,1,{wav}{loud},"));
+                s.on_game_message("loadSound:click,2,1,,");
+                s.on_game_message("playLoadedSound:click,0,0,0,0,1,0,1,0,");
+            }
+            let mut mouth = Playback::new(&s, channels, rate);
+            let mut heard = vec![0f32; channels as usize];
+            for _ in 0..20 {
+                let mut data = vec![1f32; channels as usize * 333];
+                mouth.fill(&mut data);
+                for frame in data.chunks(channels as usize) {
+                    heard.iter_mut().zip(frame).for_each(|(h, s)| *h = h.max(s.abs()));
+                }
+            }
+            assert!(heard[0] > 0.01 && heard.iter().all(|h| *h < 1.0), "{rate} Hz: {heard:?}");
+            if channels == 3 {
+                assert_eq!(heard[2], 0.0, "unknown layouts use two speakers");
+            }
+        }
+    }
+
+    #[test]
+    fn hiccups_do_not_reopen_a_device() {
+        let failed = Arc::new(AtomicBool::new(false));
+        let mut on_error = on_error(failed.clone());
+        on_error(cpal::Error::new(cpal::ErrorKind::Xrun));
+        assert!(!failed.load(Ordering::Relaxed));
+        on_error(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(failed.load(Ordering::Relaxed));
+    }
+
+    /// Without sound hardware, as on build machines, there is at least an explanation.
+    #[test]
+    fn missing_devices_are_a_problem_not_a_crash() {
+        for input in [true, false] {
+            assert!(devices(input).iter().all(|(id, name)| !id.is_empty() && !name.is_empty()));
+            match find(Some("no such device"), input) {
+                Ok((_, id)) => assert!(!id.is_empty()),
+                Err(e) => assert!(!e.to_string().is_empty()),
+            }
+        }
+    }
 }

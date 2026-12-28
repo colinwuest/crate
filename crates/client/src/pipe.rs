@@ -21,6 +21,11 @@ pub struct Names {
 
 impl Default for Names {
     fn default() -> Self {
+        // To run beside a game without getting in its way; not in what people download.
+        #[cfg(debug_assertions)]
+        if let Ok(name) = std::env::var("CRATE_PIPES") {
+            return Self { from_us: format!(r"\\.\pipe\{name}_from"), to_us: format!(r"\\.\pipe\{name}_to") };
+        }
         // Fixed by the extension DLL inside the mod.
         Self { from_us: r"\\.\pipe\acre_comm_pipe_fromTS".into(), to_us: r"\\.\pipe\acre_comm_pipe_toTS".into() }
     }
@@ -174,5 +179,31 @@ fn write_all(pipe: &Pipe, messages: Receiver<String>) {
         if !pipe.write(&m) {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::state::State;
+
+    #[test]
+    fn two_programs_cannot_both_serve_the_game() {
+        assert!(Names::default().to_us.ends_with("acre_comm_pipe_toTS"));
+        let name = |n: &str| format!(r"\\.\pipe\acre_twice_{}_{n}", std::process::id());
+        let names = Names { from_us: name("from"), to_us: name("to") };
+        let _first = Pipe::create(&names.to_us).unwrap();
+        let state = State::new(Config::default(), None).shared();
+        let stop = Arc::new(AtomicBool::new(false));
+        let serving = start(state.clone(), names, stop.clone());
+        let begin = std::time::Instant::now();
+        while !state.lock().problems.contains_key("game") {
+            assert!(begin.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(state.lock().problems["game"].starts_with("Another program"));
+        stop.store(true, Ordering::Relaxed);
+        serving.join().unwrap();
     }
 }

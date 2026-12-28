@@ -5,11 +5,7 @@ use crate::config::Config;
 use crate::test_voice::{TestVoice, PREFIX, SCRIPT};
 use anyhow::{ensure, Context, Result};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::GlobalFree;
 use windows_sys::Win32::System::Console::{AllocConsole, SetConsoleTitleW};
-use windows_sys::Win32::System::DataExchange::*;
-use windows_sys::Win32::System::Memory::*;
-use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 
 pub fn main() -> Result<()> {
     // The program normally has a window instead.
@@ -35,32 +31,30 @@ fn run() -> Result<()> {
         Vec::new()
     });
     let mut voice = TestVoice::new(&config, sample)?;
-    ensure!(set_clipboard(SCRIPT), "The clipboard is in use by another program. Try again.");
+    let mut clipboard = arboard::Clipboard::new()?;
+    clipboard.set_text(SCRIPT).context("The clipboard is in use by another program. Try again.")?;
     println!("1. Host a multiplayer mission from the editor, with CRATE running.");
     println!("2. Press Esc, paste into the debug console (it is on the clipboard now), LOCAL EXEC.");
     println!("3. A soldier appears in front of you. Tell him what to do from the scroll-wheel menu.\n");
     println!("Others in your channel hear him too. Close this window to end.\n");
 
-    let mut last_line = String::new();
-    let mut last_problem = String::new();
+    obey(&mut voice, || clipboard.get_text().ok(), |line| println!("{line}"), || true);
+    Ok(())
+}
+
+/// Lets the voice live, in real time.
+fn obey(
+    voice: &mut TestVoice,
+    mut clipboard: impl FnMut() -> Option<String>,
+    mut say: impl FnMut(&str),
+    mut go_on: impl FnMut() -> bool,
+) {
+    let mut reports = Reports::default();
     let mut next = Instant::now();
     let mut n = 0u64;
-    loop {
+    while go_on() {
         if n.is_multiple_of(20) {
-            let line = clipboard().unwrap_or_default();
-            if line.starts_with(PREFIX) && line != last_line {
-                if let Some(answer) = voice.command(&line) {
-                    println!("{answer}");
-                }
-                last_line = line;
-            }
-            let mut s = voice.state.lock();
-            s.notices.drain(..).for_each(|n| println!("{n}"));
-            let problem = s.problems.get("connection").cloned().unwrap_or_default();
-            if problem != last_problem && !problem.is_empty() {
-                println!("{problem}");
-            }
-            last_problem = problem;
+            reports.next(voice, clipboard()).iter().for_each(|line| say(line));
         }
         voice.frame();
         next += Duration::from_millis(10);
@@ -70,6 +64,33 @@ fn run() -> Result<()> {
         }
         std::thread::sleep(next - now);
         n += 1;
+    }
+}
+
+/// Carries out commands, and tells what is new.
+#[derive(Default)]
+struct Reports {
+    last_line: String,
+    last_problem: String,
+}
+
+impl Reports {
+    /// The soldier's menu in the game leaves its commands on the clipboard.
+    fn next(&mut self, voice: &mut TestVoice, clipboard: Option<String>) -> Vec<String> {
+        let mut news = Vec::new();
+        let line = clipboard.unwrap_or_default();
+        if line.starts_with(PREFIX) && line != self.last_line {
+            news.extend(voice.command(&line));
+            self.last_line = line;
+        }
+        let mut s = voice.state.lock();
+        news.extend(s.notices.drain(..));
+        let problem = s.problems.get("connection").cloned().unwrap_or_default();
+        if problem != self.last_problem && !problem.is_empty() {
+            news.push(problem.clone());
+        }
+        self.last_problem = problem;
+        news
     }
 }
 
@@ -95,48 +116,48 @@ fn speak() -> Result<Vec<f32>> {
     Ok(samples.iter().map(|&s| s as f32 / 32_768.0).collect())
 }
 
-fn clipboard() -> Option<String> {
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return None;
-        }
-        let handle = GetClipboardData(CF_UNICODETEXT as u32);
-        let mut text = None;
-        if !handle.is_null() {
-            let p = GlobalLock(handle) as *const u16;
-            if !p.is_null() {
-                // Ours are short; anything longer is someone else's business.
-                let limit = (GlobalSize(handle) / 2).min(512);
-                let units = std::slice::from_raw_parts(p, limit);
-                let end = units.iter().position(|&c| c == 0).unwrap_or(limit);
-                text = Some(String::from_utf16_lossy(&units[..end]));
-                GlobalUnlock(handle);
-            }
-        }
-        CloseClipboard();
-        text
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn set_clipboard(text: &str) -> bool {
-    let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
-            return false;
+    #[test]
+    fn commands_from_the_game_are_obeyed_once() {
+        let config = Config { name: "Ann".into(), server: "127.0.0.1:1".into(), ..Config::default() };
+        let mut voice = TestVoice::new(&config, vec![]).unwrap();
+        let mut reports = Reports::default();
+        let mut next = |line: &str| reports.next(&mut voice, Some(line.into()));
+        assert!(next("something the user copied").is_empty());
+        assert_eq!(next("crate-test:2:5,repeat,"), ["Unit 2:5 repeats what you say, once you stop."]);
+        assert!(next("crate-test:2:5,repeat,").is_empty());
+        assert!(next("crate-test:2:5,talk,")[0].contains("no recorded voice"));
+        assert_eq!(next("crate-test:2:5,quiet,"), ["Quiet."]);
+
+        voice.state.lock().problems.insert("connection", "nobody there".into());
+        voice.state.lock().notice("hello");
+        assert_eq!(reports.next(&mut voice, None), ["hello", "nobody there"]);
+        assert!(reports.next(&mut voice, None).is_empty());
+    }
+
+    #[test]
+    fn windows_can_speak() {
+        match speak() {
+            Ok(speech) => assert!(speech.len() > 48_000 * 3),
+            // Not installed everywhere; then there is a reason to show.
+            Err(e) => assert!(!e.to_string().is_empty()),
         }
-        EmptyClipboard();
-        let memory = GlobalAlloc(GMEM_MOVEABLE, units.len() * 2);
-        let p = if memory.is_null() { std::ptr::null_mut() } else { GlobalLock(memory) as *mut u16 };
-        let mut done = false;
-        if !p.is_null() {
-            std::ptr::copy_nonoverlapping(units.as_ptr(), p, units.len());
-            GlobalUnlock(memory);
-            done = !SetClipboardData(CF_UNICODETEXT as u32, memory).is_null();
-        }
-        if !done && !memory.is_null() {
-            GlobalFree(memory);
-        }
-        CloseClipboard();
-        done
+    }
+
+    #[test]
+    fn lives_in_real_time() {
+        let config = Config { name: "Ann".into(), server: "127.0.0.1:1".into(), ..Config::default() };
+        let mut voice = TestVoice::new(&config, vec![0.1; 4800]).unwrap();
+        let (begin, mut frames, mut said) = (Instant::now(), 0, Vec::new());
+        let go_on = || {
+            frames += 1;
+            frames <= 50
+        };
+        obey(&mut voice, || Some("crate-test:2:5,talk,".into()), |line| said.push(line.to_owned()), go_on);
+        assert!(said.contains(&"Unit 2:5 is talking.".to_owned()), "{said:?}");
+        assert!((400..900).contains(&begin.elapsed().as_millis()), "{:?}", begin.elapsed());
     }
 }

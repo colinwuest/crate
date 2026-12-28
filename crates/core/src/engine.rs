@@ -933,4 +933,255 @@ mod tests {
         e.on_game_message("playLoadedSound:nope,0,0,0,0,1,0,1,0,");
         assert_eq!(game(&mut e), ["handleSoundError:nope,"]);
     }
+
+    /// Loudness (left, right) of a hummed second as `e` hears it from player 9.
+    fn hear(e: &mut Engine, outputs: usize) -> Vec<f64> {
+        let mut sums = vec![0f64; outputs];
+        for n in 0..100 {
+            let mut hum: [i16; 480] = std::array::from_fn(|i| (((n * 480 + i) as f32 * 0.05).sin() * 6000.0) as i16);
+            e.feed_voice(9, &mut hum);
+            let mut out = vec![0i16; 480 * outputs];
+            e.mix(&mut out, outputs);
+            if n >= 50 {
+                for frame in out.chunks(outputs) {
+                    sums.iter_mut().zip(frame).for_each(|(sum, s)| *sum += (*s as f64).powi(2));
+                }
+            }
+        }
+        sums.iter().map(|s| (s / 24_000.0).sqrt()).collect()
+    }
+
+    /// Someone starts talking, and the game says how.
+    fn talking(messages: &[&str]) -> Engine {
+        let mut e = engine();
+        e.on_game_message("updateSelf:0,0,0,0,1,0,0,");
+        e.on_peer_message(9, "ext_remoteStartSpeaking:9,0,2:9,0,,1.0,");
+        messages.iter().for_each(|m| e.on_game_message(m));
+        e
+    }
+
+    #[test]
+    fn every_way_of_speaking_is_told_and_understood() {
+        for (name, kind) in [("Radio", 1), ("Intercom", 3), ("GodMode", 5), ("Zeus", 6)] {
+            let mut e = engine();
+            e.on_game_message(&format!("start{name}Speaking:,"));
+            assert!(e.wants_microphone());
+            assert_eq!(e.speaking_as().unwrap() as i32, kind);
+            e.on_game_message(&format!("stop{name}Speaking:,"));
+            assert!(!e.wants_microphone());
+            let told = [format!("localStartSpeaking:7,0,{kind},,"), format!("localStopSpeaking:7,{kind},,")];
+            assert_eq!(game(&mut e), told);
+        }
+        for kind in 0..=6 {
+            let mut e = engine();
+            e.on_peer_message(9, &format!("ext_remoteStartSpeaking:9,4,2:9,{kind},R,1.0,"));
+            e.on_peer_message(9, "ext_remoteStopSpeaking:9,2:9,");
+            let told =
+                [format!("remoteStartSpeaking:9,4,2:9,{kind},R,"), format!("remoteStopSpeaking:9,2:9,{kind},R,")];
+            assert_eq!(game(&mut e), told);
+        }
+    }
+
+    #[test]
+    fn settings_of_the_game_are_kept() {
+        let mut e = engine();
+        let changed = |e: &mut Engine, m: &str| {
+            e.on_game_message(m);
+            e.take_actions().iter().any(|a| matches!(a, Action::SettingsChanged))
+        };
+        assert!(changed(&mut e, "setSetting:globalVolume,0.5,"));
+        assert!(!changed(&mut e, "setSetting:globalVolume,0.501,"));
+        assert!(!changed(&mut e, "setSetting:somethingElse,3,"));
+        assert!(changed(&mut e, "setSetting:premixGlobalVolume,0.25,"));
+        assert!(changed(&mut e, "setSetting:disableUnmuteClients,0,"));
+        assert!(changed(&mut e, "setSetting:disableRadioNoise,0,"));
+        let expected =
+            Settings { global_volume: 0.5, premix_volume: 0.25, disable_unmute: true, disable_radio_noise: true };
+        assert_eq!(e.settings, expected);
+    }
+
+    #[test]
+    fn distance_counts_in_every_curve_model() {
+        for model in 0..=3 {
+            let at = |distance: u32| {
+                let mut e = talking(&[
+                    &format!("setVoiceCurveModel:{model},1,"),
+                    &format!("updateSpeakingData:d,9,0,1,0,{distance},0,0,-1,0,"),
+                ]);
+                hear(&mut e, 2)[0]
+            };
+            let (near, further, far) = (at(2), at(40), at(400));
+            assert!(near > 500.0 && further < near / 2.0 && far < further, "{model}: {near} {further} {far}");
+            if matches!(model, 1 | 2) {
+                assert_eq!(far, 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn sounds_on_all_kinds_of_speakers() {
+        for outputs in [1, 2, 3, 4, 6, 8] {
+            let mut e = talking(&["updateSpeakingData:d,9,0,1,2,2,0,0,-1,0,"]);
+            let heard = hear(&mut e, outputs);
+            assert!(heard.iter().any(|v| *v > 100.0), "{outputs}: {heard:?}");
+            if outputs > 1 {
+                assert!(heard[1] > heard[0], "it is to the right: {heard:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn who_is_not_in_the_world_is_heard_everywhere() {
+        // Spectators, Zeus as god, and the intercom of a vehicle.
+        for message in ["s,9,0,1,", "g,9,0,1,", "i,9,0,1,0,1,0,0,-1,0,"] {
+            let mut e = talking(&[&format!("updateSpeakingData:{message}")]);
+            assert!(hear(&mut e, 2)[0] > 500.0, "{message}");
+        }
+        // The volume can change while talking.
+        let mut e = talking(&["updateSpeakingData:s,9,0,1,"]);
+        let before = hear(&mut e, 2)[0];
+        e.on_game_message("updateSpeakingData:s,9,0,0.5,");
+        let after = hear(&mut e, 2)[0];
+        assert!((after / before - 0.5).abs() < 0.05, "{before} {after}");
+    }
+
+    #[test]
+    fn languages_one_does_not_speak_are_garbled() {
+        let mut known = talking(&["updateSpeakingData:d,9,0,1,0,2,0,0,-1,0,"]);
+        let mut foreign = talking(&["updateSpeakingData:d,9,1,1,0,2,0,0,-1,0,"]);
+        let block = |e: &mut Engine| {
+            let mut hum: [i16; 480] = std::array::from_fn(|i| ((i as f32 * 0.05).sin() * 6000.0) as i16);
+            let mut out = vec![0i16; 960];
+            e.feed_voice(9, &mut hum);
+            e.mix(&mut out, 2);
+            out
+        };
+        let (a, b) = (block(&mut known), block(&mut foreign));
+        assert!(a != b && b.iter().any(|s| s.abs() > 100));
+    }
+
+    #[test]
+    fn small_loudspeakers_lack_bass() {
+        let radio = "updateSpeakingData:r,9,0,1,1,1,0,1,0,2,0,";
+        let mut old = talking(&["getPluginVersion:,", "updateSelf:0,0,0,0,1,0,0,", radio]);
+        let mut new = talking(&["getPluginVersion:,", "getVOIPServerName:", radio]);
+        let (old, new) = (hear(&mut old, 2)[0], hear(&mut new, 2)[0]);
+        assert!(new > 10.0 && new < 0.7 * old, "{old} {new}");
+    }
+
+    #[test]
+    fn the_game_can_mute_people() {
+        let mut e = talking(&["updateSpeakingData:s,9,0,1,", "setMuted:9,1,x,1,"]);
+        assert!(e.is_muted(9) && hear(&mut e, 2)[0] == 0.0);
+        e.on_game_message("setMuted:9,0,");
+        assert!(!e.is_muted(9) && hear(&mut e, 2)[0] > 500.0);
+        e.on_game_message("setMuted:9,1,");
+        e.on_peer_message(9, "ext_reset:9,");
+        assert!(!e.is_muted(9));
+    }
+
+    #[test]
+    fn a_louder_voice_is_told_to_others() {
+        let mut e = engine();
+        e.set_direct(true);
+        e.take_actions();
+        e.on_game_message("setSelectableVoiceCurve:1.3,");
+        let told = e.take_actions();
+        let Some(Action::Broadcast(text)) = told.first() else { panic!("nobody was told") };
+        assert!(text.starts_with("ext_remoteStartSpeaking:7,") && text.contains("1.3"), "{text}");
+        // And changes how far the others hear one.
+        let loudness = |scale: &str| {
+            let mut e = talking(&["setVoiceCurveModel:2,1,"]);
+            e.on_peer_message(9, &format!("ext_remoteStartSpeaking:9,0,2:9,0,,{scale},"));
+            e.on_game_message("updateSpeakingData:d,9,0,1,0,20,0,0,-1,0,");
+            hear(&mut e, 2)[0]
+        };
+        assert!(loudness("1.3") > loudness("0.4"));
+    }
+
+    fn base64(data: &[u8]) -> String {
+        const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let digits = |c: &[u8]| {
+            let v = c.iter().enumerate().fold(0u32, |v, (i, b)| v | (*b as u32) << (16 - 8 * i));
+            (0..=c.len()).map(move |i| DIGITS[(v >> (18 - 6 * i)) as usize & 63] as char).collect::<String>()
+        };
+        data.chunks(3).map(digits).collect()
+    }
+
+    #[test]
+    fn sounds_are_uploaded_once() {
+        let dir = std::env::temp_dir().join(format!("crate-sounds-{}", std::process::id()));
+        let mut file = b"RIFF\0\0\0\0WAVELIST\x03\0\0\0abc\0fmt \x10\0\0\0".to_vec();
+        file.extend(b"\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\x00\x0a\0\0");
+        file.extend((0..1280i32).flat_map(|i| ((i * 7919 % 20_000) as i16).to_le_bytes()));
+        let text = base64(&file);
+
+        let mut e = engine();
+        e.cache_sounds_in(dir.clone());
+        let (first, second) = text.split_at(1000);
+        for m in [format!("loadSound:click,1,2,{first},"), format!("loadSound:click,2,2,{second},")] {
+            e.on_game_message(&m);
+        }
+        assert!(game(&mut e).is_empty());
+        e.on_game_message("loadSound:click,3,2,,");
+        // Not a sound, and one that would like to be stored elsewhere.
+        e.on_game_message("loadSound:broken,1,1,AAAA,");
+        e.on_game_message("loadSound:broken,2,1,,");
+        e.on_game_message(&format!("loadSound:../evil,1,1,{text},"));
+        e.on_game_message("loadSound:../evil,2,1,,");
+        assert_eq!(
+            game(&mut e),
+            ["handleLoadedSound:click,1", "handleLoadedSound:broken,0", "handleLoadedSound:../evil,1"]
+        );
+        let stored: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert_eq!(stored, ["click.wav"]);
+        assert!(!dir.with_file_name("evil.wav").exists());
+
+        // The next time the game starts, the mod does not upload it again.
+        let mut e = engine();
+        e.cache_sounds_in(dir.clone());
+        e.on_game_message("playLoadedSound:click,0,0,0,0,1,0,1,0,");
+        let mut out = [0i16; 960];
+        e.mix(&mut out, 2);
+        assert!(out.iter().any(|s| *s != 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn uploads_cannot_fill_the_memory() {
+        let mut e = engine();
+        for i in 0..MAX_UPLOADS + 50 {
+            e.on_game_message(&format!("loadSound:s{i},1,9,AAAA,"));
+        }
+        assert_eq!(e.uploads.len(), MAX_UPLOADS);
+        let part = "A".repeat(MAX_SOUND_BASE64 / 2);
+        for _ in 0..4 {
+            e.on_game_message(&format!("loadSound:s1,1,9,{part},"));
+        }
+        assert!(e.uploads["s1"].len() <= MAX_SOUND_BASE64);
+    }
+
+    #[test]
+    fn a_game_that_starts_late_or_ends_early_misses_nothing() {
+        let mut e = engine();
+        e.on_peer_message(9, "ext_remoteStartSpeaking:9,0,2:9,0,,1.0,");
+        e.on_game_message("startRadioSpeaking:R");
+        e.take_actions();
+        e.announce_again();
+        let told = |e: &mut Engine| -> Vec<String> {
+            let all = e.take_actions().into_iter();
+            all.filter_map(|a| if let Action::Broadcast(s) = a { Some(s) } else { None }).collect()
+        };
+        assert!(told(&mut e)[0].starts_with("ext_remoteStartSpeaking:7,"));
+        e.on_game_disconnected();
+        let last = told(&mut e);
+        assert!(
+            last[0].starts_with("ext_remoteStopSpeaking:7,") && last.contains(&"ext_reset:7,".to_owned()),
+            "{last:?}"
+        );
+        e.on_game_disconnected();
+        assert!(told(&mut e).is_empty());
+        e.on_game_connected();
+        assert_eq!(game(&mut e), ["remoteStartSpeaking:9,0,2:9,0,,"]);
+    }
 }

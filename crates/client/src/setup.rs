@@ -1,13 +1,13 @@
 //! What someone sees who installs or removes CRATE.
 
-use acre_client::install::{self, Places};
+use crate::install::{self, Places};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 pub fn icon() -> egui::IconData {
-    let (size, rgba) = acre_client::country::picture(include_bytes!("../assets/icon.png")).expect("built in");
+    let (size, rgba) = crate::country::picture(include_bytes!("../assets/icon.png")).expect("built in");
     egui::IconData { rgba, width: size[0] as u32, height: size[1] as u32 }
 }
 
@@ -48,19 +48,24 @@ pub fn install(source: PathBuf, quiet: bool) -> eframe::Result {
         centered: true,
         ..Default::default()
     };
-    let window = Window { result, logo: None, since: Instant::now(), error: None };
+    let window = Window::new(result);
     eframe::run_native("CRATE Setup", options, Box::new(|_| Ok(Box::new(window))))
 }
 
-struct Window {
+pub struct Window {
     result: Receiver<anyhow::Result<PathBuf>>,
     logo: Option<egui::TextureHandle>,
     since: Instant,
     error: Option<String>,
 }
 
-impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+impl Window {
+    /// `result` brings the program to start, once it is installed.
+    pub fn new(result: Receiver<anyhow::Result<PathBuf>>) -> Self {
+        Self { result, logo: None, since: Instant::now(), error: None }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui) {
         // Long enough to see what is going on.
         if self.error.is_none() && self.since.elapsed() > Duration::from_millis(1200) {
             let started = match self.result.try_recv() {
@@ -101,5 +106,11 @@ impl eframe::App for Window {
             });
         });
         ui.ctx().request_repaint_after(Duration::from_millis(30));
+    }
+}
+
+impl eframe::App for Window {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        self.show(ui);
     }
 }

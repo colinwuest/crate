@@ -3,6 +3,7 @@
 mod congestion;
 
 use acre_proto::*;
+use acre_update::{Source, Version, RELEASES};
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
@@ -81,6 +82,33 @@ impl Identity {
         write_private(&key, &made.key)?;
         write_private(&cert, &made.certificate)?;
         Ok(made)
+    }
+}
+
+impl Config {
+    /// Reads `server.toml` from a folder, or puts one there to start with.
+    pub fn load_or_create(folder: &Path) -> Result<Self> {
+        let path = folder.join("server.toml");
+        if path.exists() {
+            let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            return toml::from_str(&text).with_context(|| format!("in {}", path.display()));
+        }
+        let config = Self::default();
+        write_private(&path, toml::to_string_pretty(&config)?.as_bytes())?;
+        println!("Wrote a starter configuration to {}", path.display());
+        Ok(config)
+    }
+}
+
+/// What to say about versions newer than `known`, if anything. Then these are known, too.
+pub fn update_news(source: &Source, known: &mut Version) -> Option<String> {
+    match source.newer(*known) {
+        Ok(Some(release)) => {
+            *known = release.version().unwrap_or(*known);
+            Some(format!("CRATE {} is available: {RELEASES}/latest", release.version))
+        }
+        Ok(None) => None,
+        Err(e) => Some(format!("Could not look for updates: {e:#}")),
     }
 }
 
@@ -593,6 +621,7 @@ fn relay_voice(shared: &Shared, id: u16, packet: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn nobody_speaks_for_others_or_to_the_game() {
@@ -626,5 +655,55 @@ mod tests {
         std::fs::remove_file(dir.join("server-key.der")).unwrap();
         assert!(Identity::load_or_create(&dir).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_configuration_is_made_once_and_checked() {
+        let folder = std::env::temp_dir().join(format!("crate-server-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(Config::load_or_create(&folder).unwrap().max_users, 128);
+        let path = folder.join("server.toml");
+        std::fs::write(&path, "max_users = 5").unwrap();
+        assert_eq!(Config::load_or_create(&folder).unwrap().max_users, 5);
+        std::fs::write(&path, "max_user = 5").unwrap();
+        let error = format!("{:#}", Config::load_or_create(&folder).unwrap_err());
+        assert!(error.contains("server.toml") && error.contains("max_user"), "{error}");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn new_versions_are_announced_once() {
+        let text = b"version = \"999.0.0\"\nfiles = {}\n";
+        let (seal, key) = acre_dummy::sign(text);
+        let releases = acre_dummy::site(BTreeMap::from([
+            ("/latest/download/update.toml".to_owned(), text.to_vec()),
+            ("/latest/download/update.toml.sig".to_owned(), seal),
+        ]));
+        let source = Source { releases, key };
+        let mut known = Version::current();
+        assert!(update_news(&source, &mut known).unwrap().starts_with("CRATE 999.0.0 is available"));
+        assert_eq!(update_news(&source, &mut known), None);
+        let nobody = Source { releases: "http://127.0.0.1:1".into(), key: vec![] };
+        assert!(update_news(&nobody, &mut known).unwrap().starts_with("Could not look"));
+    }
+
+    #[test]
+    fn the_doorman_knows_neighbours_and_forgets() {
+        let mut d = Doorman::default();
+        let v6 = |s: &str| s.parse::<IpAddr>().unwrap();
+        d.visitor(v6("2001:db8::1")).logins.take(3.0);
+        // The same line, and a different one.
+        assert!(!d.visitor(v6("2001:db8::ffff:1")).logins.is_full());
+        assert!(d.visitor(v6("2001:db8:0:1::1")).logins.is_full());
+        // IPv4 in IPv6's clothes.
+        d.visitor(v6("::ffff:192.0.2.1")).greeting = 1;
+        assert_eq!(d.visitor(v6("192.0.2.1")).greeting, 1);
+        assert_eq!(d.visitor(v6("192.0.2.2")).greeting, 0);
+        for i in 0..3000 {
+            d.visitor(Ipv4Addr::from_bits(i).into());
+        }
+        assert!(d.visitors.len() <= 1001, "{}", d.visitors.len());
+        assert!(!d.visitor(v6("2001:db8::1")).logins.is_full(), "who is suspicious is remembered");
+        assert_eq!(d.visitor(v6("192.0.2.1")).greeting, 1);
     }
 }

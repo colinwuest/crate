@@ -3,9 +3,12 @@
 use acre_proto::*;
 use anyhow::{bail, Context, Result};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use ring::signature::{Ed25519KeyPair, KeyPair};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{crypto::CryptoProvider, DigitallySignedStruct, SignatureScheme};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -133,4 +136,34 @@ pub fn greeting(name: &str, password: &str, level: u8) -> Vec<u8> {
         bytes[..4].copy_from_slice(&length.to_le_bytes());
     }
     bytes
+}
+
+/// A stand-in for GitHub on this computer: serves files by path, and returns its address.
+pub fn site(files: BTreeMap<String, Vec<u8>>) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            reader.read_line(&mut request).unwrap();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let path = request.split(' ').nth(1).unwrap();
+            let (status, body) = files.get(path).map_or(("404 Not Found", &b""[..]), |b| ("200 OK", b));
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = stream.write_all(&[head.as_bytes(), body].concat());
+        }
+    });
+    format!("http://{address}")
+}
+
+/// Signs with a key made up on the spot. Returns the signature and the public key.
+pub fn sign(text: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let key = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+    (key.sign(text).as_ref().to_vec(), key.public_key().as_ref().to_vec())
 }

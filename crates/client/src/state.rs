@@ -566,3 +566,78 @@ impl State {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(config: Config) -> (State, std::sync::mpsc::Receiver<String>) {
+        let (game, messages) = std::sync::mpsc::sync_channel(100);
+        let mut s = State::new(config, None);
+        s.on_game_connected(game);
+        (s, messages)
+    }
+
+    #[test]
+    fn notices_do_not_pile_up() {
+        let mut s = State::new(Config::default(), None);
+        (0..500).for_each(|i| s.notice(format!("{i}")));
+        assert_eq!((s.notices.len(), s.notices[0].as_str()), (200, "300"));
+        s.notice("x".repeat(10_000));
+        assert_eq!(s.notices.back().unwrap().len(), 500);
+    }
+
+    #[test]
+    fn what_the_game_sets_is_saved() {
+        let folder = std::env::temp_dir().join(format!("crate-state-{}", std::process::id()));
+        let path = folder.join("config.toml");
+        let mut s = State::new(Config::default(), Some(path.clone()));
+        s.on_game_message("setSetting:globalVolume,0.5,");
+        assert_eq!(Config::load(&path).0.acre_global_volume, 0.5);
+        // Somewhere it cannot be saved.
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        s.on_game_message("setSetting:globalVolume,0.6,");
+        assert!(s.notices.back().unwrap().contains("could not be saved"));
+        std::fs::remove_file(folder).unwrap();
+    }
+
+    #[test]
+    fn without_a_server_the_game_still_gets_answers() {
+        let (mut s, messages) = state(Config::default());
+        s.on_game_message("ping:");
+        s.on_game_message("getVOIPChannelName:");
+        s.join(3, "x".into());
+        s.set_muted(true, true);
+        assert!(!s.is_talking(3) && s.online().is_none());
+        // Voices, news and the end of a connection that is not there.
+        s.on_voice(3, Voice { sequence: 1, last: true, opus: vec![1].into() });
+        s.on_server_message(ToClient::Left(3));
+        s.on_offline(Link::Offline);
+        let told: Vec<_> = messages.try_iter().collect();
+        assert!(told[0].starts_with("pong:") && told.contains(&"handleGetVOIPChannelName:".to_owned()), "{told:?}");
+        s.on_game_disconnected();
+        assert_eq!(s.notices.back().unwrap(), "Arma 3 disconnected.");
+    }
+
+    #[test]
+    fn volume_and_mute_apply_to_everything() {
+        let peak = |config: Config, muted: bool| {
+            let (mut s, _messages) = state(config);
+            s.engine.on_voice_connected(1);
+            s.on_game_message("updateSelf:0,0,0,0,1,0,0,");
+            s.engine.on_peer_message(9, "ext_remoteStartSpeaking:9,0,2:9,0,,1.0,");
+            s.on_game_message("updateSpeakingData:s,9,0,1,");
+            s.sound_muted = muted;
+            s.engine.feed_voice(9, &mut [8000; FRAME]);
+            let mut out = [0i16; FRAME * 2];
+            s.render(&mut out, 2);
+            out.iter().map(|v| v.abs()).max().unwrap()
+        };
+        let full = peak(Config::default(), false);
+        assert!(full > 1000);
+        let half = peak(Config { volume: 0.5, ..Config::default() }, false);
+        assert!((full / 2 - half).abs() <= 1, "{full} {half}");
+        assert_eq!(peak(Config::default(), true), 0);
+    }
+}
