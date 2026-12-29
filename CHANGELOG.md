@@ -1,5 +1,10 @@
 # Changes
 
+## Unreleased
+
+- At the bottom of the window, *Arma 3 connected* is in the middle and ACRE2's version on the
+  right.
+
 ## 0.2.2
 
 - Voices arrive 10 ms sooner: they travel in packets of 10 ms instead of 20. Older

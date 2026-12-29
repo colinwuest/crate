@@ -419,7 +419,14 @@ impl App {
         if v.activation == Activation::PushToTalk && c.talk_key.is_none() {
             ui.colored_label(look.red, "No push-to-talk key yet: choose one in Settings.");
         }
-        let game = |ui: &mut egui::Ui, color: Color32, text: &str| {
+        // In the middle of the window, unless a narrow one needs the room for `right`.
+        let game = |ui: &mut egui::Ui, color: Color32, text: &str, right: &str| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let width = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), color).size().x;
+            let (row, gap) = (ui.max_rect(), ui.spacing().item_spacing.x);
+            let whole = 18.0 + gap + width(text);
+            let begin = (row.center().x - whole / 2.0).min(row.right() - width(right) - gap - whole);
+            ui.add_space((begin - ui.cursor().left()).max(0.0));
             let (place, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             theme::icon(ui.painter(), Icon::Game, place.center(), color, false);
             ui.colored_label(color, text);
@@ -434,15 +441,14 @@ impl App {
                 _ => (Icon::Speech, look.line.lerp_to_gamma(look.weak, 0.4), "Not talking"),
             };
             theme::symbol(ui, icon, color, false, text);
-            ui.add_space(8.0);
             if v.in_game {
-                game(ui, look.green, "Arma 3 connected");
-                if let Some(version) = v.mod_version {
-                    let version = RichText::new(format!("ACRE2 {version}")).weak();
-                    ui.add(egui::Label::new(version).truncate());
-                }
+                let version = v.mod_version.map(|v| format!("ACRE2 {v}")).unwrap_or_default();
+                game(ui, look.green, "Arma 3 connected", &version);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(version).weak()).truncate());
+                });
             } else {
-                game(ui, look.weak, "Waiting for Arma 3");
+                game(ui, look.weak, "Waiting for Arma 3", "");
             }
         });
         ui.horizontal(|ui| {

@@ -399,7 +399,21 @@ fn in_the_game() {
     ann.state.lock().on_game_message("getPluginVersion:,");
     ann.state.lock().on_game_message("getVOIPServerName:");
     ann.look();
-    assert!(ann.sees("Arma 3 connected") && ann.sees("ACRE2 2."));
+    // The state in the middle and the version on the right, where the buttons end. In the
+    // smallest window the state makes room.
+    for width in [420.0, 340.0] {
+        ann.window.set_size(egui::vec2(width, 1160.0));
+        ann.look();
+        let place = |text| ann.window.get_by_label_contains(text).rect();
+        let (state, version, last) = (place("Arma 3 connected"), place("ACRE2 2."), place("Settings"));
+        assert!((version.right() - last.right()).abs() < 1.5, "{version} {last}");
+        assert!(state.right() < version.left(), "{state} {version}");
+        // Its icon is on the left of it.
+        let middle = (state.left() - 26.0 + state.right()) / 2.0;
+        assert_eq!((middle - width / 2.0).abs() < 1.5, width > 400.0, "{state}");
+    }
+    ann.window.set_size(egui::vec2(420.0, 1160.0));
+    ann.look();
     ann.state.lock().transmitting = true;
     for (start, text) in [
         ("startRadioSpeaking:R,", "Talking on the radio"),
