@@ -808,6 +808,7 @@ fn a_full_server() {
     assert!(report.loss_in.unwrap() < 0.01, "{report:?}");
     times.sort_unstable();
     println!("10 ms of sound took {:?}, {:?} at 99 %", times[150], times[297]);
-    // Far from running late, on slow machines too.
-    assert!(times[150] < Duration::from_millis(4), "{:?}", times[150]);
+    // At 10 ms it would run late. A PC needs less than one; the build on GitHub, which
+    // measures coverage and runs other tests meanwhile, needs four.
+    assert!(times[150] < Duration::from_millis(6), "{:?}", times[150]);
 }
