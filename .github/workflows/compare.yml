@@ -55,10 +55,16 @@ jobs:
         shell: bash
         run: |
           cargo build --locked --release -p acre-oracle
+          compare() {
+            target/release/acre-oracle.exe "$RUNNER_TEMP/original/acre2_win64.dll" $1 2>&1 | tee compare.log
+          }
+          # Now and then the original does not open its pipes on these computers. Then
+          # nothing has been compared yet, and it gets two more chances.
+          not_started() { grep -aq "acre_comm_pipe_.*(os error 2)" compare.log; }
           for speakers in 2 6 8; do
             echo "== $speakers speakers"
             # Says why it failed on the run's page, too.
-            target/release/acre-oracle.exe "$RUNNER_TEMP/original/acre2_win64.dll" $speakers 2>&1 | tee compare.log || {
+            compare $speakers || { not_started && compare $speakers; } || { not_started && compare $speakers; } || {
               grep -a -A3 "^FAIL\|panicked" compare.log | sed "s/^/::error::$speakers speakers: /"
               exit 1
             }
