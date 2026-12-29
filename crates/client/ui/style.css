@@ -29,6 +29,8 @@ h1, h2, strong { font-weight: 600; }
 .good { color: var(--good); }
 .fair { color: var(--fair); }
 .poor { color: var(--poor); }
+/* However bright the colour is, it stays readable. */
+.colored { color: light-dark(oklch(from var(--role) min(l, 0.5) c h), oklch(from var(--role) max(l, 0.74) c h)); }
 .gap { flex: 1; }
 
 .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -219,6 +221,7 @@ main, .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 1px 12px
 .settings > * + * { margin-top: 18px; }
 section h2 { margin: 0 4px 7px; font-size: 13px; color: var(--weak); }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 6px 12px; }
+.row button { white-space: nowrap; }
 .settings .card > * + * { border-top: 1px solid var(--line); }
 .label { flex: 1; min-width: 0; }
 .value { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 1 220px; min-width: 0; }
@@ -240,9 +243,23 @@ section h2 { margin: 0 4px 7px; font-size: 13px; color: var(--weak); }
 .lines { display: flex; flex-direction: column-reverse; outline-offset: -2px; }
 .message { position: relative; padding: 1px 8px 1px 4px; border-radius: 7px; }
 .message:is(:hover, :focus-within) { background: var(--raised); }
-.react { position: absolute; right: 6px; top: -11px; opacity: 0; border-color: var(--line); background: var(--card); }
-.message:first-child .react { top: 0; }
-.message:hover .react, .react:is(:focus-visible, .open) { opacity: 1; }
+.tools { position: absolute; right: 6px; top: -13px; z-index: 1; display: flex; border: 1px solid var(--line); border-radius: 8px; background: var(--card); opacity: 0; }
+.message:first-child .tools { top: 0; }
+.message:hover .tools, .tools:is(:focus-within, .open) { opacity: 1; }
+.message textarea { width: 100%; margin: 3px 0; }
+.gone { font-style: italic; }
+.earlier { display: block; margin: 0 auto 10px; color: var(--weak); }
+.files { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; }
+.file { position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 280px; padding: 6px 6px 6px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--card); overflow: hidden; }
+.file > .icon { flex: none; width: 20px; height: 20px; color: var(--weak); }
+.about { min-width: 0; line-height: 1.3; }
+.about strong { display: block; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.about small { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.about small:not(.poor) { color: var(--weak); }
+.progress { flex: none; min-width: 34px; font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; color: var(--weak); }
+.share { position: absolute; left: 0; bottom: 0; width: calc(var(--share) * 100%); height: 2px; background: var(--accent); }
+.picture { min-height: 0; padding: 0; border-radius: 9px; overflow: hidden; line-height: 0; }
+.picture img { object-fit: cover; }
 .reactions { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px 0 4px; }
 .reaction { display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px 0 5px; border-radius: 12px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .reaction .emoji { font-size: 14px; }
@@ -257,7 +274,9 @@ section h2 { margin: 0 4px 7px; font-size: 13px; color: var(--weak); }
 .by time { flex: none; font-size: 11.5px; color: var(--weak); }
 .message p { overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; cursor: text; }
 .message a { color: light-dark(#a35408, var(--accent)); cursor: pointer; }
-.write { display: flex; align-items: flex-end; gap: 6px; }
+.write { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+.write .files { width: 100%; max-height: 150px; padding: 0; overflow-y: auto; }
+.write .file .small { width: 26px; min-height: 26px; }
 .write .small { width: 36px; min-height: 36px; }
 textarea {
   flex: 1; min-width: 0; min-height: 36px; max-height: 130px; padding: 7px 11px; border: 1px solid var(--line); border-radius: 8px;
@@ -298,10 +317,17 @@ dialog::backdrop { background: rgb(0 0 0 / 0.42); }
 dialog form { display: grid; gap: 12px; }
 dialog h2 { overflow: hidden; font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
 dialog .note { padding: 0; }
+.choice { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.choice input { flex: none; accent-color: var(--accent); }
+dialog.large { width: auto; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); padding: 10px; overflow: hidden; }
+dialog.large img { display: block; min-width: 200px; max-width: 100%; max-height: calc(100vh - 110px); margin: 0 auto 8px; border-radius: 8px; object-fit: contain; }
+dialog.large .buttons { align-items: center; }
+dialog.large .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--weak); }
 .buttons { display: flex; justify-content: flex-end; gap: 8px; }
 .menu { position: fixed; z-index: 1; width: 240px; padding: 5px; border: 1px solid var(--line); border-radius: 11px; background: var(--card); box-shadow: var(--shadow); animation: appear 0.1s ease-out; }
 .menu p { overflow: hidden; padding: 5px 9px 0; font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; color: var(--weak); }
 .menu .line { padding: 2px 2px 2px 9px; }
+.menu label.line { display: grid; gap: 3px; padding: 4px 5px 6px 9px; }
 .menu .item { display: block; width: 100%; min-height: 30px; padding: 0 9px; border-color: transparent; border-radius: 7px; background: none; text-align: left; }
 .menu .item:hover { background: var(--raised); }
 .menu hr { margin: 4px 0; border: 0; border-top: 1px solid var(--line); }

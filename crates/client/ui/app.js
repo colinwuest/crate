@@ -20,9 +20,10 @@ let sent = 0;
 /** What the program last said, and what only matters in here. */
 let view = null;
 let countries = [];
-let dialog = null; // { kind: "password" | "kick" | "ban", id, name }
+let dialog = null; // { kind: "password" | "kick" | "ban", id, name } or { kind: "delete" | "picture", to, m, file }
 let menu = null; // { id, name, x, y }
 let picker = null; // { number, x, y, above } of a message
+let editing = null; // the number of a message
 let tip = null; // { text, x, y }
 let part = "audio"; // of the settings
 let chatting = false; // in a window too narrow for both
@@ -38,6 +39,9 @@ const iconButton = (name, label, onclick, props) =>
   h("button", { type: "button", class: "small", "aria-label": label, "data-tip": label, onclick, ...props }, icon(name));
 const symbol = (name, label, kind, crossed) =>
   h("span", { class: `symbol ${kind}`, role: "img", "aria-label": label, "data-tip": label }, icon(name, crossed));
+
+/** In the colour of a role, made readable on any ground. */
+const colored = (color) => (color ? { class: "colored", style: { "--role": color } } : {});
 
 const flag = ([place, name]) =>
   h("span", { class: "flag", role: "img", "aria-label": name, "data-tip": name, style: { "--column": place % 16, "--row": Math.floor(place / 16) } });
@@ -173,13 +177,14 @@ function person(p) {
   };
   return h("div", {
     key: `person ${p.id}`, class: `person${p.talking ? " talking" : ""}${p.me ? " me" : ""}`, tabindex: p.me ? undefined : 0,
-    oncontextmenu: p.me ? null : open, ondblclick: p.me || !view.chat ? null : () => writeTo(p.name),
+    oncontextmenu: p.me ? null : open, ondblclick: p.me || !view.chat ? null : () => writeTo(p.author),
   },
     h("span", { class: "dot" }),
     p.flag ? flag(p.flag) : h("span", { class: "no flag" }),
-    h("span", { class: "text", "data-tip": p.me ? undefined : view.admin || view.chat ? "Right-click for more" : "Right-click for volume" }, p.name),
+    h("span", { class: "text", "data-tip": [p.role, !p.me && (view.chat || p.can_kick || p.can_ban ? "Right-click for more" : "Right-click for volume")].filter(Boolean).join("\n") || undefined },
+      h("span", colored(p.color), p.name)),
     h("span", { class: "gap" }),
-    p.admin && symbol("shield", "administrator", "weak"),
+    p.admin && symbol("shield", p.role || "administrator", "weak"),
     p.volume === 0 && symbol("sound", "silenced by you", "fair", true),
     // Each kind has its place, so that one finds it at a glance.
     h("span", { class: "place" }, muted),
@@ -226,16 +231,18 @@ const keyChoice = (k) =>
         k.name && iconButton("close", "Clear", () => act({ clear: k.key })),
       ]);
 
-const administration = (s) =>
-  card(s.admin
-    ? s.bans.length
-      ? s.bans.map((b) => h("div", { key: b.number, class: "row ban" }, h("span", { class: "label" }, h("strong", {}, b.name), h("small", {}, b.why)),
-          iconButton("close", "Lift this ban", () => act({ lift_ban: b.number }))))
-      : h("p", { class: "note" }, "Nobody is banned")
-    : h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act({ log_in: e.target.password.value }); e.target.reset(); } },
-        h("span", { class: "label" }, "Password"),
-        h("span", { class: "value" }, h("input", { type: "password", name: "password", autocomplete: "off", required: true, "aria-label": "Administrator password" }),
-          h("button", { type: "submit" }, "Log in"))));
+const role = (s) => [
+  section("Your role",
+    row(s.role || "None"),
+    s.role_passwords && h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act({ log_in: e.target.password.value }); e.target.reset(); } },
+      h("span", { class: "label" }, "Password"),
+      h("span", { class: "value" }, h("input", { type: "password", name: "password", autocomplete: "off", required: true, "aria-label": "Password for a role" }),
+        h("button", { type: "submit" }, "Log in")))),
+  s.ban && section("Banned", s.bans.length
+    ? s.bans.map((b) => h("div", { key: b.number, class: "row ban" }, h("span", { class: "label" }, h("strong", {}, b.name), h("small", {}, b.why)),
+        iconButton("close", "Lift this ban", () => act({ lift_ban: b.number }))))
+    : h("p", { class: "note" }, "Nobody is banned")),
+];
 
 const PARTS = {
   audio: ["Audio", "sound", (s) => [
@@ -268,12 +275,12 @@ const PARTS = {
     toggle("Move to the ACRE channel when Arma connects", s.follow_game, "follow_game"),
     toggle("Install updates automatically", s.automatic_updates, "automatic_updates", "Asks GitHub for new versions every few hours. Never restarts by itself"),
     h("p", { class: "note" }, s.version))],
-  admin: ["Admin", "shield", administration],
+  role: ["Role", "shield", role],
 };
 
 function settings(s) {
-  // Not every server has administrators.
-  const shown = Object.entries(PARTS).filter(([key]) => key !== "admin" || s.admin !== null);
+  // Not every server has any.
+  const shown = Object.entries(PARTS).filter(([key]) => key !== "role" || s.role !== null);
   const [open, [, , inside]] = shown.find(([key]) => key === part) ?? shown[0];
   return h("div", { key: "settings", class: "pane" },
     tabs("Kinds of settings", shown.map(([key, [label, name]]) =>
@@ -293,8 +300,8 @@ function showChat(show) {
   draw();
 }
 
-function writeTo(name) {
-  act({ open_chat: name });
+function writeTo(who) {
+  act({ open_chat: who });
   showChat(true);
 }
 
@@ -328,33 +335,132 @@ function emojiMenu() {
     EMOJI.map((e) => h("button", { key: e, type: "button", "aria-label": e, onclick: () => { picker = null; react(m, e, true); draw(); } }, e)));
 }
 
-const react = (m, emoji, on) => act({ react: { to: view.chat.talks.find((t) => t.open).who, number: m.number, emoji, on } });
+/** With whom the open conversation is, or null for the channel. */
+const partner = () => view.chat.talks.find((t) => t.open).who;
+const react = (m, emoji, on) => act({ react: { to: partner(), number: m.number, emoji, on } });
 
 function reactions(m, here) {
-  return m.reactions.length > 0 && h("div", { key: "reactions", class: "reactions" }, m.reactions.map(({ emoji, names }) => {
-    const mine = names.includes(view.chat.me);
-    const who = names.map((n) => (n === view.chat.me ? "you" : n)).join(", ");
-    return h("button", { key: emoji, type: "button", class: mine ? "reaction own" : "reaction", "aria-pressed": String(mine), "aria-label": `${emoji} ${names.length}`, "data-tip": who, disabled: !here, onclick: () => react(m, emoji, !mine) },
-      h("span", { class: "emoji" }, emoji), names.length);
-  }));
+  return m.reactions.length > 0 && h("div", { key: "reactions", class: "reactions" }, m.reactions.map(({ emoji, names, mine }) =>
+    h("button", { key: emoji, type: "button", class: mine ? "reaction own" : "reaction", "aria-pressed": String(mine), "aria-label": `${emoji} ${names.length}`, "data-tip": names.join(", "), disabled: !here || !view.chat.reactions, onclick: () => react(m, emoji, !mine) },
+      h("span", { class: "emoji" }, emoji), names.length)));
+}
+
+const size = (bytes) => {
+  const [n, unit] = bytes < 1e6 ? [bytes / 1024, "KB"] : bytes < 1e9 ? [bytes / 1048576, "MB"] : [bytes / 1073741824, "GB"];
+  return `${n < 10 ? Math.max(0.1, n).toFixed(1) : Math.round(n)} ${unit}`;
+};
+const source = (f) => `http://picture.localhost/${f.id}`;
+/** Those that could not be shown. */
+const broken = new Set();
+const save = (m, f) => act({ save: { to: partner(), number: m.number, id: f.id } });
+
+/** Saves a file, or says how far that is, or shows where it is. */
+const saver = (m, f) =>
+  f.saving !== null
+    ? h("span", { class: "progress", role: "progressbar", "aria-label": `Saving ${f.name}`, "aria-valuenow": f.saving }, percent(f.saving))
+    : f.saved ? iconButton("folder", "Show in folder", () => save(m, f)) : iconButton("down", "Save", () => save(m, f));
+
+function file(m, f) {
+  if (f.picture && !broken.has(f.id)) {
+    const [width, height] = f.picture;
+    const scale = Math.min(1, 320 / width, 240 / height);
+    return h("button", { key: f.id, type: "button", class: "picture", "aria-label": `Picture: ${f.name}`, onclick: () => { dialog = { kind: "picture", m: m.number, id: f.id }; draw(); } },
+      h("img", { src: source(f), alt: "", width: Math.max(24, Math.round(width * scale)), height: Math.max(24, Math.round(height * scale)), draggable: "false", onerror: () => { broken.add(f.id); draw(); } }));
+  }
+  // The link itself is in the text.
+  if (f.link) return null;
+  return h("div", { key: f.id, class: "file", role: "group", "aria-label": f.name }, icon("file"),
+    h("span", { class: "about" }, h("strong", { "data-tip": f.name }, f.name), h("small", { class: f.error ? "poor" : "" }, f.error ?? size(f.size))),
+    saver(m, f));
+}
+
+function edit(m) {
+  const stop = () => { editing = null; draw(); };
+  return h("textarea", {
+    key: "edit", rows: 1, maxlength: 500, "aria-label": "Edit message",
+    born: (t) => { t.value = m.text; t.focus(); t.setSelectionRange(t.value.length, t.value.length); },
+    onkeydown: (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); return stop(); }
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+      e.preventDefault();
+      const text = e.target.value.trim();
+      if (text !== m.text && (text || m.files.some((f) => !f.link))) act({ change: { to: partner(), number: m.number, text } });
+      stop();
+    },
+    onblur: stop,
+  });
+}
+
+/** What has been drawn of messages, and what it was made of: most stay as they are. */
+let drawn = new Map();
+
+function messages(lines, here) {
+  const all = new Map();
+  const common = [partner(), here, view.chat.reactions, view.chat.delete_messages, broken.size].join();
+  for (const [i, m] of lines.entries()) {
+    const of = [common, editing === m.number, picker?.number === m.number, lines[i - 1]];
+    const last = drawn.get(m.number);
+    const still = last?.m === m && last.of.every((x, n) => x === of[n]);
+    all.set(m.number, still ? last : { m, of, what: message(m, i, lines, here) });
+  }
+  drawn = all;
+  return [...all.values()].map((d) => d.what);
 }
 
 /** Several in a row from the same person have their name only once. */
 function message(m, i, all, here) {
   const before = all[i - 1];
-  const more = before?.name === m.name && before.mine === m.mine && m.at - before.at < 300;
+  const more = before?.author === m.author && before.name === m.name && m.at - before.at < 300;
+  const text = m.deleted !== null
+    ? h("p", { key: "deleted", class: "weak gone" }, m.deleted ? `Message deleted by ${m.deleted}` : "Message deleted")
+    : editing === m.number ? edit(m)
+    : (m.text || m.edited) && h("p", { key: "text" }, withLinks(m.text), m.edited && h("small", { class: "weak" }, m.text ? " (edited)" : "(edited)"));
+  const channel = partner() === null;
+  const open = picker?.number === m.number ? " open" : "";
   return h("div", { key: m.number, class: `message${more ? " more" : ""}${m.mine ? " mine" : ""}` },
-    !more && h("div", { class: "by" }, h("strong", {}, m.name), h("time", {}, clock(m.at))),
-    h("p", {}, withLinks(m.text)),
-    here && iconButton("smile", "React", (e) => choose(e, m), { class: picker?.number === m.number ? "small react open" : "small react" }),
+    !more && h("div", { key: "by", class: "by" }, h("strong", {}, h("span", colored(m.color), m.name)), h("time", {}, clock(m.at))),
+    text,
+    m.files.length > 0 && h("div", { key: "files", class: "files" }, m.files.map((f) => file(m, f))),
+    m.deleted === null && editing !== m.number && h("div", { key: "tools", class: `tools${open}` },
+      here && view.chat.reactions && iconButton("smile", "React", (e) => choose(e, m), { key: "react" }),
+      here && m.mine && iconButton("pen", "Edit", () => { editing = m.number; draw(); }, { key: "edit" }),
+      (m.mine || !channel || view.chat.delete_messages) && iconButton("bin", "Delete…", () => { dialog = { kind: "delete", m: m.number }; draw(); }, { key: "delete" })),
     reactions(m, here));
 }
 
-function chat({ talks, lines }) {
+const upload = (u) =>
+  h("div", { key: u.key, class: "file", role: "group", "aria-label": u.name }, icon("file"),
+    h("span", { class: "about" }, h("strong", { "data-tip": u.name }, u.name), h("small", { class: u.error ? "poor" : "" }, u.error ?? (u.share < 1 ? `${size(u.size)}, ${percent(u.share)}` : size(u.size)))),
+    iconButton("close", `Remove ${u.name}`, () => act({ detach: u.key })),
+    u.share < 1 && !u.error && h("span", { class: "share", style: { "--share": u.share } }));
+
+/** Pictures and files from the clipboard. */
+function paste(e) {
+  const files = [...(e.clipboardData?.files ?? [])];
+  if (!files.length || !view.chat.files) return;
+  e.preventDefault();
+  for (const f of files) {
+    const reader = new FileReader();
+    // It begins with what kind it is.
+    reader.onload = () => act({ paste: { name: f.name, data: reader.result.slice(reader.result.indexOf(",") + 1) } });
+    reader.readAsDataURL(f);
+  }
+}
+
+/** Asks for older messages when somebody gets near the first. */
+const scrolled = (e) => {
+  const l = e.currentTarget;
+  if (view.chat?.more && l.scrollHeight - l.clientHeight + l.scrollTop < 300) { view.chat.more = false; act("earlier"); }
+};
+
+function chat({ talks, lines, more, uploads, files }) {
   const open = talks.find((t) => t.open);
   const to = open.who;
+  const busy = uploads.some((u) => u.share < 1 && !u.error);
   const send = (field) => {
-    if (field.value.trim()) act({ say: { to, text: field.value } });
+    // What is still on its way would stay behind.
+    if (busy) return;
+    if (field.value.trim() || uploads.some((u) => u.share === 1)) act({ say: { to, text: field.value } });
     field.value = "";
     drafts.delete(to);
   };
@@ -362,23 +468,35 @@ function chat({ talks, lines }) {
     h("div", { key: "head", class: "head" }, tabs("Conversations", talks.map((t) => ({
       key: `with ${t.who}`, label: t.name, open: t.open, count: t.unread, gone: !t.here,
       icon: t.who ? icon("person") : t.symbol ? h("span", { class: "emoji", "aria-hidden": "true" }, t.symbol) : icon("people"),
-      onclick: () => act({ open_chat: t.who }),
+      onclick: () => { editing = null; act({ open_chat: t.who }); },
       onclose: t.who && (() => { drafts.delete(t.who); act({ close_chat: t.who }); }),
     }))), iconButton("fold", "Hide chat", () => showChat(false))),
     // From below, so that the newest stays in sight.
-    h("div", { key: `lines ${to}`, class: "scroll lines", role: "log", "aria-label": `Messages: ${open.name}`, tabindex: 0 }, h("div", {}, lines.map((m, i) => message(m, i, lines, open.here)))),
+    h("div", { key: `lines ${to}`, class: "scroll lines", role: "log", "aria-label": `Messages: ${open.name}`, tabindex: 0, onscroll: scrolled }, h("div", {},
+      more && h("button", { key: "earlier", type: "button", class: "link earlier", onclick: () => act("earlier") }, "Earlier messages"),
+      messages(lines, open.here))),
     h("form", { key: `form ${to}`, class: "bar write", onsubmit: (e) => { e.preventDefault(); send(e.target.text); } },
+      uploads.length > 0 && h("div", { key: "uploads", class: "files" }, uploads.map(upload)),
+      files && iconButton("clip", "Send files", () => act("attach"), { key: "attach", disabled: !open.here }),
       h("textarea", {
-        name: "text", rows: 1, maxlength: 500, "aria-label": `Message to ${open.name}`, placeholder: `Message to ${open.name}`, disabled: !open.here,
+        key: "text", name: "text", rows: 1, maxlength: 500, "aria-label": `Message to ${open.name}`, placeholder: `Message to ${open.name}`, disabled: !open.here,
         born: (t) => { t.value = drafts.get(to) ?? ""; if (to || !wide()) t.focus(); },
         oninput: (e) => drafts.set(to, e.target.value),
+        onpaste: paste,
         onkeydown: (e) => {
+          if (e.key === "ArrowUp" && !e.target.value) {
+            const last = view.chat.lines.findLast((m) => m.mine && m.deleted === null);
+            if (!last || !open.here) return;
+            e.preventDefault();
+            editing = last.number;
+            return draw();
+          }
           if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
           e.preventDefault();
           send(e.target);
         },
       }),
-      h("button", { type: "submit", class: "small", "aria-label": "Send", "data-tip": "Send", disabled: !open.here }, icon("send"))));
+      h("button", { key: "send", type: "submit", class: "small", "aria-label": "Send", "data-tip": busy ? "Files are still on their way" : "Send", disabled: !open.here || busy }, icon("send"))));
 }
 
 /** Tells the program once somebody has had a look. */
@@ -401,7 +519,7 @@ function controls() {
     view.needs_key && h("button", { key: "needs key", type: "button", class: "poor link", onclick: () => { part = "talking"; if (!view.settings) openSettings(true); draw(); } }, "No push-to-talk key yet: choose one in Settings."),
     h("div", { key: "dock", class: "dock" },
       h("span", { class: speaking.on ? "face on" : "face" }, me.flag ? flag(me.flag) : icon("person")),
-      h("div", { class: "who" }, h("strong", {}, me.name), h("small", { class: speaking.on ? "good" : "" }, speaking.on && icon(speaking.icon), speaking.on ? speaking.text : me.how)),
+      h("div", { class: "who" }, h("strong", {}, h("span", colored(me.color), me.name)), h("small", { class: speaking.on ? "good" : "" }, speaking.on && icon(speaking.icon), speaking.on ? speaking.text : me.how)),
       symbol("game", game.connected ? ["Arma 3 connected", game.version].filter(Boolean).join(", ") : "Waiting for Arma 3", game.connected ? "game good" : "game"),
       small("microphone", mic ? "Mic is off" : "Mute mic", mic, () => act({ mute: { microphone: !mic, sound } })),
       small("sound", sound ? "Sound is off" : "Mute sound", sound, () => act({ mute: { microphone: mic, sound: !sound } })),
@@ -413,9 +531,47 @@ const openSettings = (open) => act({ open_settings: open });
 
 // ---- On top of everything else
 
+const closeDialog = () => { dialog = null; draw(); };
+
+/** What exactly to delete. Those who may delete what others wrote can do so with all of it. */
+function deletion(m) {
+  const { delete_messages: any } = view.chat;
+  const to = partner();
+  const one = { change: { to, number: m.number, text: null } };
+  const choices = to !== null
+    ? [m.mine && ["This message", one], ["The whole conversation, on this PC only", { forget_chat: to }]]
+    : [["This message", one], any && [`Everything by ${m.name} in this channel`, { delete_all: m.author }], any && ["Everything in this channel", { delete_all: null }]];
+  const left = choices.filter(Boolean);
+  const submit = (e) => {
+    e.preventDefault();
+    act(left[Number(new FormData(e.target).get("what") ?? 0)][1]);
+    closeDialog();
+  };
+  return h("dialog", { key: "dialog", "aria-label": "Delete?", born: (d) => d.showModal(), oncancel: closeDialog },
+    h("form", { onsubmit: submit },
+      h("h2", {}, "Delete?"),
+      left.length > 1
+        ? left.map(([label], i) => h("label", { key: label, class: "choice" }, h("input", { type: "radio", name: "what", value: String(i), checked: i === 0 }), label))
+        : h("p", {}, left[0][0]),
+      h("div", { class: "buttons" }, button("Cancel", closeDialog), h("button", { type: "submit", class: "danger", autofocus: true }, "Delete"))));
+}
+
+const large = (m, f) =>
+  h("dialog", { key: "dialog", class: "large", "aria-label": f.name, born: (d) => d.showModal(), oncancel: closeDialog, onclick: (e) => e.target.tagName !== "BUTTON" && !e.target.closest(".buttons") && closeDialog() },
+    h("img", { src: source(f), alt: f.name }),
+    h("div", { class: "buttons" }, h("span", { class: "text" }, f.name),
+      f.link && iconButton("enter", "Open link", () => act({ open_link: f.link })),
+      saver(m, f), iconButton("close", "Close", closeDialog)));
+
 function question() {
+  if (dialog.m) {
+    const m = view.chat?.lines.find((l) => l.number === dialog.m && l.deleted === null);
+    const f = m?.files.find((f) => f.id === dialog.id);
+    if (!m || (dialog.id && !f)) return (dialog = null);
+    return f ? large(m, f) : deletion(m);
+  }
   const { kind, id, name } = dialog;
-  const close = () => { dialog = null; draw(); };
+  const close = closeDialog;
   const [title, what] = { password: [`Password for ${name}`, "Join"], kick: [`Kick ${name}?`, "Kick"], ban: [`Ban ${name}?`, "Ban"] }[kind];
   const submit = (e) => {
     e.preventDefault();
@@ -439,16 +595,20 @@ function personMenu() {
   if (!p) return (menu = null);
   const close = () => { menu = null; draw(); };
   const dismiss = (kind) => { dialog = { kind, id: p.id, name: p.name }; close(); };
-  const height = (view.admin ? 172 : 100) + (view.chat ? 30 : 0);
+  const items = [view.chat, p.can_kick, p.can_ban].filter(Boolean).length;
+  const height = 100 + 30 * items + (items || p.can_give ? 9 : 0) + (p.can_give ? 58 : 0);
   return h("div", { key: `menu ${p.id}`, class: "menu", role: "dialog", "aria-label": `Volume of ${p.name}`, born: (m) => m.querySelector("input").focus(),
     style: { left: `${within(menu.x, innerWidth - 248)}px`, top: `${within(menu.y, innerHeight - height - 8)}px` } },
     h("p", {}, `Volume of ${p.name}`),
     h("div", { class: "line" }, slider(`Volume of ${p.name}`, p.volume, 3, (volume) => act({ volume: { name: p.name, volume } }))),
     button("Reset", () => { act({ volume: { name: p.name, volume: null } }); close(); }, { class: "item" }),
-    (view.admin || view.chat) && h("hr"),
-    view.chat && button("Message", () => { close(); writeTo(p.name); }, { class: "item" }),
-    view.admin && button("Kick…", () => dismiss("kick"), { class: "item" }),
-    view.admin && button("Ban…", () => dismiss("ban"), { class: "item poor" }));
+    items + p.can_give > 0 && h("hr"),
+    p.can_give && h("label", { class: "line" }, h("small", { class: "weak" }, "Role"),
+      h("select", { "aria-label": `Role of ${p.name}`, value: String(p.rank), onchange: (e) => act({ give_role: { id: p.id, role: Number(e.target.value) } }) },
+        view.roles.map(([place, name]) => h("option", { key: place, value: String(place) }, name || "None")))),
+    view.chat && button("Message", () => { close(); writeTo(p.author); }, { class: "item" }),
+    p.can_kick && button("Kick…", () => dismiss("kick"), { class: "item" }),
+    p.can_ban && button("Ban…", () => dismiss("ban"), { class: "item poor" }));
 }
 
 function explanation() {
@@ -549,6 +709,7 @@ addEventListener("contextmenu", (e) => e.target.matches("input[type=text], input
 addEventListener("mouseup", (e) => e.button > 2 && e.preventDefault());
 
 countries = await invoke("countries");
+let written = { number: -1, lines: [] };
 for (let known = 0; ;) {
   let news;
   try {
@@ -560,6 +721,18 @@ for (let known = 0; ;) {
   known = news.number;
   // Older than what was done here last: it would undo that for a moment.
   if (news.actions < sent) continue;
+  if (news.chat) {
+    if (news.chat.lines !== written.number) {
+      const more = await invoke("more").catch(() => null);
+      // Something else is open by now, of which there will be news at once.
+      if (!more || more.with !== news.chat.talks.find((t) => t.open).who) continue;
+      // The same ones as before are drawn already.
+      const before = new Map(written.lines.map((m) => [m.number, m]));
+      more.lines = more.lines.map((m) => { const b = before.get(m.number); return b && JSON.stringify(b) === JSON.stringify(m) ? b : m; });
+      written = more;
+    }
+    news.chat.lines = written.lines;
+  }
   view = news;
   // Should one ever fail, the next one may be better.
   queueMicrotask(draw);

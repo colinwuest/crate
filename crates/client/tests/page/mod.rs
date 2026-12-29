@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use tauri::{PhysicalPosition, WebviewWindow};
 use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 use windows::core::HSTRING;
+use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
 
 /// A folder for what each page has run of its programs; tools/coverage.py reads it.
 const COVERAGE: &str = "CRATE_PAGE_COVERAGE";
@@ -36,6 +37,9 @@ impl Page {
                 window.set_position(PhysicalPosition::new(-30_000, -30_000)).unwrap();
                 window.set_skip_taskbar(true).unwrap();
                 window.set_focusable(false).unwrap();
+                // Otherwise the program shows it itself and puts it in front, and it gets what
+                // somebody is typing elsewhere on this PC.
+                let _ = unsafe { ShowWindow(window.hwnd().unwrap(), SW_SHOWNOACTIVATE) };
                 ready.send(window.clone()).unwrap();
             };
             gui::show(stage, options, away).unwrap();

@@ -11,7 +11,7 @@ use acre_client::update::{Progress, Status as Update};
 use acre_client::window::App;
 use acre_client::{gui, install, setup};
 use acre_dummy::{endpoint, Dummy};
-use acre_proto::{Country, Order, Quality, Said, Status, ToClient, ToServer, Voice};
+use acre_proto::{Author, Change, Country, File, Order, Quality, Said, Status, ToClient, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
 use acre_update::Version;
 use serde_json::{json, Value};
@@ -255,7 +255,7 @@ impl Robot {
 
 /// WebView2 holds on to its files a little longer than the program runs.
 fn clear(folder: &std::path::Path) {
-    soon("an empty folder", || std::fs::remove_dir_all(folder).ok());
+    soon("an empty folder", || (!folder.exists() || std::fs::remove_dir_all(folder).is_ok()).then_some(()));
 }
 
 /// Runs until what comes with the address is dropped.
@@ -728,6 +728,12 @@ fn the_installer_tells_what_went_wrong() {
             let page = installing(results);
             std::thread::sleep(Duration::from_millis(2500));
             sees(&page, "Installing…"); // it takes as long as it takes
+            // Not every window has pictures, or more to tell.
+            for name in ["1", "x"] {
+                let gone = format!("new Promise((done) => {{ const i = new Image(); i.onerror = () => done('gone'); i.onload = () => done('there'); i.src = 'http://picture.localhost/{name}'; }})");
+                assert_eq!(page.ask(&gone), "gone");
+            }
+            assert_eq!(page.ask("__TAURI_INTERNALS__.invoke('more')"), Value::Null);
         });
     });
 }
@@ -1122,15 +1128,18 @@ fn administrators_kick_and_ban() {
     ann.escape();
 
     ann.click("Settings");
-    ann.click("Admin");
-    ann.type_into("Administrator password", "bass");
+    ann.click("Role");
+    ann.sees("None");
+    assert!(!ann.there("Nobody is banned"));
+    ann.type_into("Password for a role", "bass");
     ann.click("Log in");
-    ann.sees("Wrong administrator password.");
-    ann.type_into("Administrator password", "boss");
+    ann.sees("Wrong password.");
+    ann.type_into("Password for a role", "boss");
     ann.enter();
+    ann.sees("Your role is now Administrator.");
     ann.sees("Nobody is banned");
     ann.click("Close settings");
-    ann.sees("administrator");
+    ann.misses("Close settings");
 
     let out = |ann: &Robot, who: &str, how: &str| {
         ann.right_click(who);
@@ -1191,6 +1200,23 @@ fn administrators_kick_and_ban() {
     ann.sees("Dan kicked you from this server.");
 }
 
+/// By somebody else, on the first day there was.
+fn said(author: u64, text: &str) -> Said {
+    Said {
+        number: 1,
+        author: Author { number: author, name: "Bob".into() },
+        role: String::new(),
+        to: None,
+        at: 86_400,
+        old: false,
+        text: text.into(),
+        files: Vec::new(),
+        reactions: Vec::new(),
+        edited: false,
+        deleted: None,
+    }
+}
+
 /// Everything written that arrives: for whom, and the text.
 fn written(runtime: &Runtime, who: &mut Dummy) -> (Option<u16>, String) {
     let said = who.wait(|m| if let ToClient::Said(s) = m { Some((s.to, s.text.clone())) } else { None });
@@ -1206,9 +1232,9 @@ fn people_write_to_each_other() {
     let (server, _stop) = run(&runtime, acre_server::Config { channels, ..rules() });
     let mut bob = join(&runtime, server, "Bob");
     let write = |who: &mut Dummy, to, text: &str| {
-        runtime.block_on(who.say(&ToServer::Say { to, text: text.into() })).unwrap();
+        runtime.block_on(who.say(&ToServer::Say { to, text: text.into(), files: vec![] })).unwrap();
     };
-    runtime.block_on(bob.say(&ToServer::ReadsChat)).unwrap();
+    runtime.block_on(bob.say(&ToServer::Modern)).unwrap();
     write(&mut bob, None, "Slots are open");
     written(&runtime, &mut bob);
 
@@ -1324,22 +1350,14 @@ fn people_write_to_each_other() {
     ann.misses("Close settings");
 
     // Somebody who has gone cannot be written to; what they wrote stays, with its day.
-    let old = Said {
-        number: 1,
-        reactions: Vec::new(),
-        from: bob.id,
-        name: "Bob".into(),
-        to: Some(id),
-        at: 86_400,
-        old: false,
-        text: "long ago".into(),
-    };
-    ann.state.lock().chat.add(old, id, None);
+    let author = ann.state.lock().online().unwrap().member(bob.id).unwrap().author;
+    let old = said(author, "long ago");
+    ann.state.lock().chat.add(old, Some((author, "Bob")));
     ann.sees("long ago");
     assert!(ann.page.ask("document.querySelector('time').textContent").as_str().unwrap().contains(['1', '2']));
     drop(bob);
     soon("nobody to write to", || (ann.page.ask("document.querySelector('textarea').disabled") == true).then_some(()));
-    ann.state.lock().say(Some("Bob"), "still there?".into());
+    ann.state.lock().say(Some(author), "still there?".into());
     ann.sees("Bob is not here any more.");
 
     // Another channel has a conversation of its own.
@@ -1431,13 +1449,15 @@ fn people_react_to_messages() {
     };
     let reacted = |who: &mut Dummy| {
         let reacted = who.wait(|m| match m {
-            ToClient::Reacted { name, to, number, emoji, on, .. } => Some((name.clone(), *to, *number, *emoji, *on)),
+            ToClient::Reacted { author, to, number, emoji, on, .. } => {
+                Some((author.name.clone(), *to, *number, *emoji, *on))
+            }
             _ => None,
         });
         runtime.block_on(reacted).unwrap()
     };
-    tell(&mut bob, ToServer::ReadsChat);
-    tell(&mut bob, ToServer::Say { to: None, text: "Radio joke".into() });
+    tell(&mut bob, ToServer::Modern);
+    tell(&mut bob, ToServer::Say { to: None, text: "Radio joke".into(), files: vec![] });
     let joke = number(&mut bob, "Radio joke");
     let ann = Robot::new(Config {
         name: "Ann".into(),
@@ -1486,7 +1506,7 @@ fn people_react_to_messages() {
 
     // In private.
     let id = ann.state.lock().online().unwrap().id;
-    tell(&mut bob, ToServer::Say { to: Some(id), text: "psst".into() });
+    tell(&mut bob, ToServer::Say { to: Some(id), text: "psst".into(), files: vec![] });
     let secret = number(&mut bob, "psst");
     ann.click("Bob (1 new)");
     ann.sees("psst");
@@ -1498,11 +1518,483 @@ fn people_react_to_messages() {
     tell(&mut bob, ToServer::React { to: Some(id), number: secret, emoji: '🔥', on: true });
     ann.sees("🔥 1");
     // All that can be chosen are taken by the server.
-    let all = ann.page.ask("document.querySelector('.react').click(), [...document.querySelectorAll('.emojis button')].map((b) => b.textContent)");
+    let all = ann.page.ask("document.querySelector('.tools button').click(), [...document.querySelectorAll('.emojis button')].map((b) => b.textContent)");
     let all: Vec<String> = serde_json::from_value(all).unwrap();
     assert!(
         all.len() == 40
             && all.iter().all(|e| e.chars().count() == 1 && acre_proto::is_emoji(e.chars().next().unwrap())),
         "{all:?}"
     );
+}
+
+/// A folder for the server, and one for us.
+fn folders(name: &str) -> [PathBuf; 2] {
+    let root = std::env::temp_dir().join(format!("crate-window-{name}-{}", std::process::id()));
+    clear(&root);
+    ["server", "client"].map(|f| {
+        std::fs::create_dir_all(root.join(f)).unwrap();
+        root.join(f)
+    })
+}
+
+fn run_in(runtime: &Runtime, config: acre_server::Config, folder: &std::path::Path) -> SocketAddr {
+    let _guard = runtime.enter();
+    let server = Server::bind(config, &Identity::generate().unwrap()).unwrap();
+    server.keep_in(folder).unwrap();
+    server.trust_nearby_links();
+    let address = server.local_addr().unwrap();
+    runtime.spawn(server.serve(std::future::pending()));
+    address
+}
+
+fn changed(runtime: &Runtime, who: &mut Dummy) -> (u64, Change) {
+    let changed = who.wait(|m| match m {
+        ToClient::Changed { number, change, .. } => Some((*number, change.clone())),
+        _ => None,
+    });
+    runtime.block_on(changed).unwrap()
+}
+
+#[test]
+fn messages_are_edited_and_deleted() {
+    let runtime = Runtime::new().unwrap();
+    let config = acre_server::Config { admin_password: "boss".into(), ..rules() };
+    let (server, _stop) = run(&runtime, config);
+    let tell = |who: &mut Dummy, what: ToServer| runtime.block_on(who.say(&what)).unwrap();
+    let say = |to, text: &str| ToServer::Say { to, text: text.into(), files: vec![] };
+    let mut bob = join(&runtime, server, "Bob");
+    tell(&mut bob, ToServer::Modern);
+    // More than come at once.
+    for n in 0..7 {
+        let mut other = join(&runtime, server, &format!("W{n}"));
+        tell(&mut other, ToServer::Modern);
+        for m in 0..8 {
+            tell(&mut other, say(None, &format!("Line {n}{m}")));
+        }
+        soon("all of it", || (written(&runtime, &mut other).1 == format!("Line {n}7")).then_some(()));
+    }
+    let ann = Robot::new(Config {
+        name: "Ann".into(),
+        server: server.to_string(),
+        password: "sesame".into(),
+        ..Config::default()
+    });
+    ann.click("Connect");
+    ann.click("Chat");
+    ann.sees("Line 67");
+    assert!(!ann.there("Line 00"));
+    ann.page.ask("document.querySelector('.lines').scrollTop = -1e6");
+    ann.sees("Line 00");
+    assert!(!ann.there("Earlier messages"));
+    ann.page.ask("document.querySelector('.lines').scrollTop = 0");
+
+    // Up brings back the last one.
+    ann.click("Message to Lobby");
+    ann.write("On my wai");
+    ann.enter();
+    let mut last = || soon("a message", || Some(written(&runtime, &mut bob)).filter(|w| w.1 == "On my wai"));
+    last();
+    ann.sees("On my wai");
+    let up = |ann: &Robot| {
+        ann.click("Message to Lobby");
+        ann.key("ArrowUp", 38);
+        ann.sees("Edit message");
+    };
+    let all = "document.activeElement.select()";
+    up(&ann);
+    ann.page.ask(all);
+    ann.write("nonsense");
+    ann.escape();
+    ann.misses("Edit message");
+    up(&ann);
+    ann.page.ask(all);
+    ann.write("On my way");
+    ann.enter();
+    let (number, change) = changed(&runtime, &mut bob);
+    assert_eq!(change, Change::Text("On my way".into()));
+    ann.sees("On my way");
+    ann.sees("(edited)");
+    ann.misses("Edit message");
+    ann.click("Edit");
+    ann.sees("Edit message");
+    ann.click("Message to Lobby");
+    ann.misses("Edit message");
+
+    // Only what is one's own, at first.
+    let bins = || ann.page.ask("document.querySelectorAll('[aria-label=\"Delete…\"]').length");
+    assert_eq!(bins(), json!(1));
+    let choices = || ann.page.ask("document.querySelectorAll('.choice').length");
+    ann.click("Delete…");
+    ann.sees("Delete?");
+    assert_eq!(choices(), json!(0));
+    ann.click("Cancel");
+    ann.misses("Delete?");
+    ann.click("Delete…");
+    ann.click("Delete");
+    assert!(matches!(changed(&runtime, &mut bob), (n, Change::Deleted(_)) if n == number));
+    ann.sees("Message deleted");
+    assert_eq!(bins(), json!(0));
+
+    // And then all of it.
+    tell(&mut bob, say(None, "Buy gold"));
+    ann.sees("Buy gold");
+    ann.state.lock().become_admin("boss".into());
+    ann.sees("Your role is now Administrator.");
+    ann.click("OK");
+    ann.misses("Your role is now");
+    let delete = |what: &str| {
+        ann.page.ask("[...document.querySelectorAll('[aria-label=\"Delete…\"]')].at(-1).click()");
+        ann.click(what);
+        ann.click("Delete");
+        ann.misses("Delete?");
+    };
+    delete("This message");
+    ann.misses("Buy gold");
+    tell(&mut bob, ToServer::Admin("boss".into()));
+    let theirs = ann.state.lock().chat.channel.lines.back().unwrap().number;
+    tell(&mut bob, say(None, "Buy silver"));
+    ann.sees("Buy silver");
+    delete("Everything by Bob in this channel");
+    ann.misses("Buy silver");
+    assert!(ann.state.lock().chat.channel.find(theirs).is_none());
+    ann.sees("Line 67");
+    // Somebody else can, too.
+    let mine = ann.state.lock().chat.channel.lines.back().unwrap().number;
+    tell(&mut bob, ToServer::Change { to: None, number: mine - 1, text: None });
+    let line = ann.state.lock().chat.channel.lines.iter().rev().find(|l| l.text == "Line 67").unwrap().number;
+    tell(&mut bob, ToServer::Change { to: None, number: line, text: None });
+    ann.sees("Message deleted by Bob");
+    delete("Everything in this channel");
+    ann.misses("Line 65");
+    soon("nothing", || ann.state.lock().chat.channel.lines.is_empty().then_some(()));
+
+    // Between two, there is what was said, and what one keeps of it.
+    let id = ann.state.lock().online().unwrap().id;
+    tell(&mut bob, say(Some(id), "between us"));
+    ann.click("Bob (1 new)");
+    ann.sees("Message to Bob");
+    ann.misses("new)");
+    ann.write("sure");
+    ann.enter();
+    ann.sees("sure");
+    delete("This message");
+    ann.sees("Message deleted");
+    ann.page.ask("document.querySelector('[aria-label=\"Delete…\"]').click()");
+    ann.sees("The whole conversation, on this PC only");
+    ann.click("Delete");
+    ann.sees("Message to Lobby");
+    assert!(ann.state.lock().chat.people.is_empty());
+}
+
+#[test]
+fn private_messages_are_there_the_next_day() {
+    let runtime = Runtime::new().unwrap();
+    let [server_folder, folder] = folders("private");
+    let server = run_in(&runtime, rules(), &server_folder);
+    let tell = |who: &mut Dummy, what: ToServer| runtime.block_on(who.say(&what)).unwrap();
+    let mut bob = join(&runtime, server, "Bob");
+    tell(&mut bob, ToServer::Modern);
+    let config =
+        Config { name: "Ann".into(), server: server.to_string(), password: "sesame".into(), ..Config::default() };
+    for day in 0..2 {
+        let state = State::new(config.clone(), Some(folder.join("config.toml"))).shared();
+        let network = Network::new(state.clone()).unwrap();
+        let app = App::new("nothing.exe".into(), state.clone(), network, Update::default());
+        let page = Page::open(Box::new(app), window((420.0, 640.0)), (420, 700));
+        let ann = Robot { page, state, update: Update::default() };
+        ann.click("Connect");
+        ann.sees("Bob");
+        let id = ann.state.lock().online().unwrap().id;
+        ann.click("Chat");
+        if day == 0 {
+            tell(&mut bob, ToServer::Say { to: Some(id), text: "psst".into(), files: vec![] });
+            ann.click("Bob (1 new)");
+            ann.sees("psst");
+            ann.misses("new)");
+            ann.click("Close Bob");
+            ann.misses("Close Bob");
+            ann.click("Chat");
+            ann.misses("Message to Lobby");
+        } else {
+            // Among the channels again.
+            ann.click("Chat");
+            ann.misses("Message to Lobby");
+            assert!(!ann.there("Close Bob"));
+        }
+        ann.right_click("Bob");
+        ann.click("Message");
+        ann.sees("psst");
+        ann.click("Disconnect");
+        ann.sees("Your name");
+    }
+    clear(folder.parent().unwrap());
+}
+
+#[test]
+fn roles_have_colours_and_can_be_given() {
+    let runtime = Runtime::new().unwrap();
+    let role = |name: &str, color: &str| acre_server::RoleConfig {
+        name: name.into(),
+        color: color.into(),
+        reactions: Some(name != "Guest"),
+        voice_activation: Some(name == "Zeus"),
+        file_size_mb: Some(0),
+        ..Default::default()
+    };
+    let zeus =
+        acre_server::RoleConfig { password: "olympus".into(), kick: true, give_roles: true, ..role("Zeus", "#e0a030") };
+    let roles = vec![role("Founder", "#ffffff"), zeus, role("Guest", "#00ff00")];
+    let (server, _stop) = run(&runtime, acre_server::Config { roles, ..rules() });
+    let mut bob = join(&runtime, server, "Bob");
+    runtime.block_on(bob.say(&ToServer::Modern)).unwrap();
+    runtime.block_on(bob.say(&ToServer::Say { to: None, text: "Hi".into(), files: vec![] })).unwrap();
+    let ann = Robot::new(Config {
+        name: "Ann".into(),
+        server: server.to_string(),
+        password: "sesame".into(),
+        ..Config::default()
+    });
+    ann.click("Connect");
+    ann.sees("Bob");
+    ann.right_click("Bob");
+    ann.sees("Volume of Bob");
+    assert!(!ann.there("Role of Bob"));
+    ann.escape();
+    ann.state.lock().become_admin("olympus".into());
+    ann.sees("Your role is now Zeus.");
+    ann.click("OK");
+    ann.misses("Your role is now");
+    let color = |who: &str| {
+        let row = format!("[...document.querySelectorAll('.person')].find((p) => p.textContent.includes('{who}'))");
+        ann.page.ask(&format!("{row}.querySelector('.colored')?.style.getPropertyValue('--role') ?? ''"))
+    };
+    soon("our colour", || (color("Ann") == "#e0a030").then_some(()));
+    assert_eq!(color("Bob"), "");
+    // Neither the one above, nor what may not be done.
+    ann.right_click("Bob");
+    ann.sees("Role of Bob");
+    assert!(ann.there("Kick…") && !ann.there("Ban…"));
+    let names = "[...document.querySelectorAll('.menu option')].map((o) => o.textContent)";
+    assert_eq!(ann.page.ask(names), json!(["Zeus", "Guest", "None"]));
+    ann.choose("Role of Bob", "Guest");
+    soon("their colour", || (color("Bob") == "#00ff00").then_some(()));
+    ann.escape();
+    ann.click("Chat");
+    ann.sees("Hi");
+    assert!(!ann.there("Send files"));
+
+    // Bright ones are readable, too.
+    for (theme, light) in [("light", true), ("dark", false)] {
+        ann.page.ask(&format!("document.documentElement.style.colorScheme = '{theme}'"));
+        let shown = ann.page.ask(
+            "(() => { const d = document.createElement('i'); d.className = 'colored'; \
+             d.style.setProperty('--role', '#ffffff'); document.body.append(d); \
+             const c = getComputedStyle(d).color; d.remove(); return c; })()",
+        );
+        let shown = shown.as_str().unwrap();
+        let bright: f64 = shown.trim_start_matches("oklch(").split(' ').next().unwrap().parse().unwrap();
+        assert!(if light { bright <= 0.51 } else { bright >= 0.73 }, "{theme}: {shown}");
+    }
+
+    // To be nobody special again.
+    let id = ann.state.lock().online().unwrap().id;
+    ann.state.lock().give_role(id, 3);
+    ann.sees("You have no role any more.");
+}
+
+/// A picture that can really be shown.
+fn picture(width: u32, height: u32) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    let pixels: Vec<u8> = (0..width * height).flat_map(|i| [(i % 251) as u8, 120, 60]).collect();
+    writer.write_image_data(&pixels).unwrap();
+    writer.finish().unwrap();
+    data
+}
+
+#[test]
+fn files_and_pictures() {
+    use acre_client::gui::Stage;
+    static REVEALED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    static VISITED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static CHOSEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let runtime = Runtime::new().unwrap();
+    let [server_folder, folder] = folders("files");
+    let server = run_in(&runtime, acre_server::Config { file_size_mb: 2, ..rules() }, &server_folder);
+    let mut bob = join(&runtime, server, "Bob");
+    let tell = |who: &mut Dummy, what: ToServer| runtime.block_on(who.say(&what)).unwrap();
+    tell(&mut bob, ToServer::Modern);
+    let config =
+        Config { name: "Ann".into(), server: server.to_string(), password: "sesame".into(), ..Config::default() };
+    let state = State::new(config, None).shared();
+    let app = || {
+        let network = Network::new(state.clone()).unwrap();
+        let mut app = App::new("nothing.exe".into(), state.clone(), network, Update::default());
+        app.choose_files = || CHOSEN.lock().unwrap().clone();
+        app.browse = |address| VISITED.lock().unwrap().push(address.to_owned());
+        app.reveal = |path| REVEALED.lock().unwrap().push(path.into());
+        app.downloads = folder.clone();
+        app
+    };
+    let mut second = app();
+    let page = Page::open(Box::new(app()), window((420.0, 640.0)), (420, 700));
+    let ann = Robot { page, state: state.clone(), update: Update::default() };
+    ann.click("Connect");
+    ann.click("Chat");
+    ann.sees("Message to Lobby");
+
+    // Nothing to edit yet.
+    ann.click("Message to Lobby");
+    ann.key("ArrowUp", 38);
+
+    // Chosen, and what cannot be sent.
+    let plan: Vec<u8> = (0..1_500_000u32).map(|n| (n % 253) as u8).collect();
+    let [good, large, empty] = ["plan.txt", "large.zip", "empty.txt"].map(|n| folder.join(n));
+    std::fs::write(&good, &plan).unwrap();
+    std::fs::write(&large, vec![0; (2 << 20) + 1]).unwrap();
+    std::fs::write(&empty, "").unwrap();
+    for (path, problem) in [
+        (large, "\"large.zip\" is larger than the 2 MB you can send on this server."),
+        (empty, "\"empty.txt\" is empty."),
+        (folder.clone(), "\"client\" is a folder."),
+        (folder.join("no"), "\"no\" cannot be read."),
+    ] {
+        *CHOSEN.lock().unwrap() = vec![path];
+        ann.click("Send files");
+        ann.sees(problem);
+    }
+    ann.click("OK");
+    *CHOSEN.lock().unwrap() = vec![good.clone()];
+    ann.click("Send files");
+    ann.sees("plan.txt");
+    ann.click("Remove plan.txt");
+    ann.misses("plan.txt");
+    // Dropped on the window, and from the clipboard.
+    second.dropped(vec![good]);
+    ann.sees("plan.txt");
+    let map = picture(640, 320);
+    let bytes = serde_json::to_string(&map).unwrap();
+    ann.page.ask(&format!(
+        "(() => {{ const d = new DataTransfer(); d.items.add(new File([new Uint8Array({bytes})], 'map.png', {{ type: 'image/png' }})); \
+         document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', {{ clipboardData: d, bubbles: true, cancelable: true }})); }})()"
+    ));
+    ann.sees("map.png");
+    soon("both", || (state.lock().transfers.uploads.iter().filter(|u| u.file.is_some()).count() == 2).then_some(()));
+    let waiting = "document.querySelector('[type=submit]').disabled";
+    soon("a way to send them", || (ann.page.ask(waiting) == false).then_some(()));
+    ann.click("Message to Lobby");
+    ann.write("Look");
+    ann.enter();
+    let files = bob.wait(|m| if let ToClient::Said(s) = m { Some(s.files.clone()) } else { None });
+    let files = runtime.block_on(files).unwrap();
+    assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["plan.txt", "map.png"]);
+    assert_eq!(runtime.block_on(bob.get(files[0].id)).unwrap(), plan);
+    ann.misses("Remove plan.txt");
+
+    // Shown, and saved without taking the place of anything.
+    let shown = |of: &str| ann.page.ask(&format!("document.querySelector('{of}')?.naturalWidth ?? 0"));
+    soon("the picture", || (shown(".picture img") == 640).then_some(()));
+    ann.click("Save");
+    ann.sees("Show in folder");
+    ann.click("Show in folder");
+    soon("the folder", || (*REVEALED.lock().unwrap() == [folder.join("plan (2).txt")]).then_some(()));
+    assert_eq!(std::fs::read(folder.join("plan (2).txt")).unwrap(), plan);
+    let mark = std::fs::read_to_string(folder.join("plan (2).txt:Zone.Identifier")).unwrap();
+    assert!(mark.contains("ZoneId=3"), "Windows asks before it starts it");
+    ann.click("Picture: map.png");
+    soon("the large one", || (shown("dialog img") == 640).then_some(()));
+    ann.click("Close");
+    ann.misses("Close");
+
+    // From others: by a link, and one that is gone.
+    let web = acre_dummy::site([("/far.png".to_owned(), picture(20, 10))].into());
+    tell(&mut bob, ToServer::Say { to: None, text: format!("{web}/far.png"), files: vec![] });
+    ann.click("Picture: far.png");
+    ann.click("Open link");
+    soon("the browser", || (*VISITED.lock().unwrap() == [format!("{web}/far.png")]).then_some(()));
+    ann.click("Close");
+    ann.misses("Open link");
+    let file = runtime.block_on(bob.put("late.png", &map)).unwrap();
+    tell(&mut bob, ToServer::Say { to: None, text: "Late".into(), files: vec![file.id] });
+    ann.click("Picture: late.png");
+    ann.sees("Close");
+    // It closes with its message.
+    let late = state.lock().chat.channel.lines.iter().find(|l| l.text == "Late").unwrap().number;
+    tell(&mut bob, ToServer::Change { to: None, number: late, text: None });
+    ann.misses("Close");
+    // Begins like a picture, but is none.
+    let web = acre_dummy::site([("/odd.png".to_owned(), [&map[..24], &[9; 40]].concat())].into());
+    tell(&mut bob, ToServer::Say { to: None, text: format!("Odd: {web}/odd.png"), files: vec![] });
+    let odd = || state.lock().chat.channel.lines.iter().any(|l| l.text.starts_with("Odd") && !l.files.is_empty());
+    soon("what the server found", || odd().then_some(()));
+    ann.sees("Odd: ");
+    ann.misses("Picture: odd.png");
+
+    // Text from the clipboard is just that. Files need none to go with them, but can get one.
+    ann.page.ask("document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: new DataTransfer() }))");
+    let small = folder.join("small.txt");
+    std::fs::write(&small, "x").unwrap();
+    second.dropped(vec![small]);
+    ann.sees("Remove small.txt");
+    soon("a way to send it", || (ann.page.ask(waiting) == false).then_some(()));
+    ann.click("Message to Lobby");
+    ann.enter();
+    ann.misses("Remove small.txt");
+    ann.sees("small.txt");
+    let edit = |ann: &Robot| {
+        ann.click("Message to Lobby");
+        ann.key("ArrowUp", 38);
+        ann.sees("Edit message");
+    };
+    edit(&ann);
+    ann.enter();
+    ann.misses("Edit message");
+    edit(&ann);
+    ann.write("So small");
+    ann.enter();
+    ann.sees("So small");
+    ann.sees("(edited)");
+    // Without its text there is still the file.
+    edit(&ann);
+    ann.page.ask("document.activeElement.select()");
+    ann.key("Backspace", 8);
+    ann.enter();
+    ann.misses("So small");
+    assert!(ann.there("small.txt") && ann.there("(edited)"));
+
+    // What cannot go along says why, and what is not there yet is waited for.
+    second.dropped(vec![folder.join("small.txt")]);
+    ann.sees("Remove small.txt");
+    soon("it to be there", || state.lock().transfers.uploads[0].file.take());
+    soon("the wait", || (ann.page.ask(waiting) == true).then_some(()));
+    ann.click("Message to Lobby");
+    ann.write("Wait");
+    ann.enter();
+    assert_eq!(ann.page.ask("document.querySelector('.write textarea').value"), "Wait");
+    state.lock().transfers.uploads[0].error = Some("No room for it.".into());
+    ann.sees("No room for it.");
+    ann.click("Remove small.txt");
+    ann.misses("No room for it.");
+
+    // One that the server does not have.
+    let author = state.lock().online().unwrap().member(bob.id).unwrap().author;
+    let huge = File { id: 77, name: "huge.iso".into(), size: 5 << 30, picture: None, link: None };
+    state.lock().chat.add(Said { number: 900, files: vec![huge], ..said(author, "Mods") }, None);
+    ann.sees("5.0 GB");
+    ann.page.ask("document.querySelector('[aria-label=\"huge.iso\"] [aria-label=Save]').click()");
+    soon("a failure", || state.lock().transfers.downloads.get(&77)?.error.clone());
+    ann.misses("5.0 GB");
+    // Asking for older ones where there are none does no harm.
+    state.lock().chat.channel.more = true;
+    ann.click("Earlier messages");
+    ann.misses("Earlier messages");
+    clear(&server_folder);
+    let file = runtime.block_on(bob.put("x", b"x"));
+    assert!(file.is_err());
+    ann.page.ask("__TAURI_INTERNALS__.invoke('act', { action: { save: { to: null, number: 5, id: '1' } } })");
+    let refused = ann.page.ask("fetch('http://picture.localhost/x').then((r) => r.status, () => 'refused')");
+    assert_eq!(refused, "refused", "the page can only show them");
+    clear(folder.parent().unwrap());
 }

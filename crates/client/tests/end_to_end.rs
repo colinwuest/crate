@@ -200,6 +200,11 @@ impl Running {
 }
 
 /// `None` while the port is still being released.
+/// Where servers remember people from one to the next.
+fn server_folder() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("crate-e2e-{}", std::process::id()))
+}
+
 fn serve(runtime: &tokio::runtime::Runtime, listen: SocketAddr, identity: &Identity) -> Option<Running> {
     let channel = |n: &str, p: &str| ChannelConfig { name: n.into(), password: p.into(), ..Default::default() };
     let config = acre_server::Config {
@@ -212,6 +217,7 @@ fn serve(runtime: &tokio::runtime::Runtime, listen: SocketAddr, identity: &Ident
     };
     let _guard = runtime.enter();
     let server = Server::bind(config, identity).ok()?;
+    server.keep_in(&server_folder()).unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let address = server.local_addr().unwrap();
     Some(Running { address, stop, task: runtime.spawn(server.serve(async { stopped.await.unwrap_or(()) })) })
@@ -221,6 +227,7 @@ fn serve(runtime: &tokio::runtime::Runtime, listen: SocketAddr, identity: &Ident
 fn a_session() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let identity = Identity::generate().unwrap();
+    std::fs::create_dir_all(server_folder()).unwrap();
     let server = serve(&runtime, ([127, 0, 0, 1], 0).into(), &identity).unwrap();
     let address = server.address;
 
@@ -360,7 +367,7 @@ fn a_session() {
     bob_game.send("localMute:0");
 
     // The server restarts; everyone finds their way back to the mission.
-    let admin = |p: &Player| p.state.lock().online().is_some_and(|o| o.am_admin()).then_some(());
+    let admin = |p: &Player| p.state.lock().online().is_some_and(|o| o.rights().ban).then_some(());
     alice.state.lock().become_admin("boss".into());
     wait_for("the administrator", || admin(&alice));
     server.stop(&runtime);

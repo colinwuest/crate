@@ -118,6 +118,49 @@ impl Dummy {
         Ok(self.send.write_all(&encode(message)).await?)
     }
 
+    /// Sends a file, as a client would.
+    pub async fn put(&self, name: &str, data: &[u8]) -> Result<File> {
+        self.put_as(name, data.len() as u64, data).await
+    }
+
+    /// With another size than it has.
+    pub async fn put_as(&self, name: &str, size: u64, data: &[u8]) -> Result<File> {
+        let (mut send, mut receive) = self.announce(name, size).await?;
+        // The server may know before the end that it does not want it.
+        let _ = send.write_all(data).await;
+        let _ = send.finish();
+        match acre_proto::receive(&mut receive, MAX_MESSAGE).await?.context("no answer")? {
+            TransferAnswer::Done(file) => Ok(file),
+            TransferAnswer::No(why) => bail!(why),
+            other => bail!("unexpected: {other:?}"),
+        }
+    }
+
+    /// Only says that one will come.
+    pub async fn announce(&self, name: &str, size: u64) -> Result<(SendStream, RecvStream)> {
+        let (mut send, mut receive) = self.connection.open_bi().await?;
+        send.write_all(&encode(&Transfer::Put { name: name.into(), size })).await?;
+        match acre_proto::receive(&mut receive, MAX_MESSAGE).await?.context("no answer")? {
+            TransferAnswer::Go { .. } => Ok((send, receive)),
+            TransferAnswer::No(why) => bail!(why),
+            other => bail!("unexpected: {other:?}"),
+        }
+    }
+
+    pub async fn get(&self, id: u64) -> Result<Vec<u8>> {
+        let (mut send, mut receive) = self.connection.open_bi().await?;
+        send.write_all(&encode(&Transfer::Get { id })).await?;
+        match acre_proto::receive(&mut receive, MAX_MESSAGE).await?.context("no answer")? {
+            TransferAnswer::Go { size } => {
+                let data = receive.read_to_end(1 << 30).await?;
+                anyhow::ensure!(data.len() as u64 == size, "incomplete");
+                Ok(data)
+            }
+            TransferAnswer::No(why) => bail!(why),
+            other => bail!("unexpected: {other:?}"),
+        }
+    }
+
     /// The next message, or `None` after some time without any.
     pub async fn hear(&mut self) -> Result<Option<ToClient>> {
         match tokio::time::timeout(Duration::from_millis(700), receive(&mut self.incoming, MAX_MESSAGE)).await {

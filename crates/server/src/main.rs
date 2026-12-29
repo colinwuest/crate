@@ -63,8 +63,9 @@ fn run(folder: &Path) -> Result<ExitCode> {
     if config.password.is_empty() {
         println!("Warning: no password set; anyone who finds this server can join.");
     }
-    if !config.admin_password.is_empty() && config.admin_password == config.password {
-        println!("Warning: the passwords are the same; everyone who can join can become an administrator.");
+    let same = |p: &String| !p.is_empty() && *p == config.password;
+    if same(&config.admin_password) || config.roles.iter().any(|r| same(&r.password)) {
+        println!("Warning: a role has the same password as the server; everyone who can join can take it.");
     }
     println!("{}", title(Version::current()));
     let updater = Updater::new(folder)?.filter(|_| config.check_for_updates).map(Arc::new);
@@ -92,7 +93,7 @@ async fn serve(folder: &Path, config: Config, updater: Option<Arc<Updater>>) -> 
             result => break result?,
         }
     };
-    server.keep_bans_in(folder)?;
+    server.keep_in(folder)?;
     println!("Listening on UDP {}", server.local_addr()?);
     let watch = server.watch();
     let newer = async {

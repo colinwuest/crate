@@ -1,7 +1,13 @@
 //! The voice server: channels, presence, and relaying voice and ACRE messages.
 
 mod bans;
+mod chat;
 mod congestion;
+mod disk;
+mod files;
+mod people;
+mod preview;
+mod roles;
 pub mod update;
 
 use acre_proto::*;
@@ -9,18 +15,22 @@ use acre_update::{Source, Version};
 use anyhow::{bail, Context, Result};
 use bans::{Bans, Entry};
 use bytes::Bytes;
+use disk::Disk;
+use files::Files;
 use parking_lot::{Mutex, RwLock};
+use people::People;
 use quinn::{Connection, Endpoint, SendStream};
+pub use roles::RoleConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Semaphore};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default, deny_unknown_fields)]
@@ -31,7 +41,7 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Needed to connect; empty for an open server.
     pub password: String,
-    /// Makes those who enter it administrators, who can kick and ban; empty for none.
+    /// Makes those who enter it administrators, who may do everything; empty for none.
     pub admin_password: String,
     pub max_users: usize,
     /// Ask GitHub for new versions. Without this nothing is installed either.
@@ -44,6 +54,20 @@ pub struct Config {
     pub voice_activation: bool,
     /// Whether people can write to each other.
     pub chat: bool,
+    /// Messages kept in each channel, at least 50. With 0 only until the server ends.
+    pub chat_history: usize,
+    /// Emoji on messages.
+    pub reactions: bool,
+    /// Show pictures in the chat, sent ones and those with a link to them.
+    pub image_previews: bool,
+    /// Whether people can send files.
+    pub files: bool,
+    /// Largest one.
+    pub file_size_mb: u32,
+    /// Room for all of them. The oldest are deleted for new ones.
+    pub files_total_mb: u32,
+    /// Who may do more than others, or less; the highest first. What everyone may is above.
+    pub roles: Vec<RoleConfig>,
     /// The first channel is where people arrive.
     pub channels: Vec<ChannelConfig>,
 }
@@ -73,6 +97,13 @@ impl Default for Config {
             voice_kbps: 96,
             voice_activation: true,
             chat: true,
+            chat_history: 1000,
+            reactions: true,
+            image_previews: true,
+            files: true,
+            file_size_mb: 100,
+            files_total_mb: 5000,
+            roles: Vec::new(),
             channels: vec![channel("Lobby"), channel("ACRE")],
         }
     }
@@ -113,6 +144,7 @@ impl Config {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             let config: Self = toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
             config.channel_list().with_context(|| format!("in {}", path.display()))?;
+            roles::list(&config).with_context(|| format!("in {}", path.display()))?;
             return Ok(config);
         }
         let config = Self::default();
@@ -180,28 +212,32 @@ struct Peer {
     machines: Vec<MachineId>,
     control: mpsc::Sender<Bytes>,
     connection: Connection,
-    /// Whether they know what a written message is, and how many more they may send.
-    reads_chat: bool,
+    /// Their number as an author.
+    author: u64,
+    /// Its place in the list.
+    role: u8,
+    /// Whether they know messages from after CRATE 0.2.
+    modern: bool,
+    /// How many more messages they may send, and so on.
     writing: Allowance,
     reacting: Allowance,
+    changing: Allowance,
 }
 
-/// A message for those who come later, and how it is sent.
-struct Kept {
-    said: Said,
-    message: Bytes,
-}
+impl Peer {
+    fn as_author(&self) -> Author {
+        Author { number: self.author, name: self.user.name.clone() }
+    }
 
-impl Kept {
-    fn new(said: Said) -> Self {
-        Self { message: encode(&ToClient::Said(said.clone())), said }
+    fn member(&self) -> Member {
+        Member { id: self.user.id, author: self.author, role: self.role }
     }
 }
 
-/// What was written in one channel lately. It is never put on disk.
-type Talk = VecDeque<Kept>;
-/// So many messages are kept for those who come later.
-const TALK: usize = 50;
+/// Seconds since 1970.
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
 
 struct Shared {
     config: Config,
@@ -212,10 +248,20 @@ struct Shared {
     bans: Mutex<Bans>,
     /// Who left last, as they can still be banned.
     gone: Mutex<VecDeque<(User, Vec<MachineId>)>>,
-    /// By channel.
-    talk: Mutex<HashMap<u16, Talk>>,
+    /// The highest first, and last what everyone has; with their passwords.
+    roles: Vec<(Role, String)>,
+    disk: Disk,
+    // Whoever needs several of these locks takes them in this order.
+    talks: Mutex<chat::Talks>,
+    files: Mutex<Files>,
+    people: Mutex<People>,
     /// Of the last message.
     number: AtomicU64,
+    /// How many files can go out, and links be opened, at the same time.
+    sending: Semaphore,
+    fetching: Arc<Semaphore>,
+    /// Whether links may lead to computers next to this one; for tests.
+    nearby_links: AtomicBool,
 }
 
 impl Shared {
@@ -241,9 +287,68 @@ impl Shared {
         }
     }
 
-    fn administrators(&self, message: &ToClient) {
+    fn rights(&self, peer: &Peer) -> Rights {
+        self.roles[peer.role as usize].0.rights
+    }
+
+    /// Does what is better not done for each message.
+    async fn tidy_up(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            self.talks.lock().tidy_up(&self.disk);
+        }
+    }
+
+    /// Knows them again after a restart, and with a role that, too.
+    fn remember(&self, peer: &Peer, role: Option<(&str, &str)>) {
+        self.people.lock().keep(&self.disk, (peer.author, &peer.user.name), &peer.machines, role);
+    }
+
+    fn who_can_ban(&self, message: &ToClient) {
         let message = encode(message);
-        self.peers.read().0.values().filter(|p| p.user.admin).for_each(|p| Self::tell(p, &message));
+        self.peers.read().0.values().filter(|p| self.rights(p).ban).for_each(|p| Self::tell(p, &message));
+    }
+
+    fn modern(peers: &BTreeMap<u16, Peer>, message: &ToClient) {
+        let message = encode(message);
+        peers.values().filter(|p| p.modern).for_each(|p| Self::tell(p, &message));
+    }
+
+    /// Everything after that, clients from before CRATE 0.3 would not understand.
+    fn welcome_modern(&self, peers: &mut BTreeMap<u16, Peer>, id: u16) {
+        let me = peers.get_mut(&id).expect("just been here");
+        if std::mem::replace(&mut me.modern, true) {
+            return;
+        }
+        let me = &peers[&id];
+        // For files, each on a stream of its own.
+        me.connection.set_max_concurrent_bi_streams(4u32.into());
+        me.connection.set_receive_window((256u32 * 1024).into());
+        let roles = self.roles.iter().map(|(r, _)| r.clone()).collect();
+        Self::tell(me, &encode(&ToClient::House(House { chat: self.config.chat, roles, author: me.author })));
+        Self::tell(me, &encode(&ToClient::Members(peers.values().map(Peer::member).collect())));
+        self.catch_up(me);
+    }
+
+    /// Of somebody who is here. With the password, if they got it by that.
+    fn set_role(&self, peers: &mut BTreeMap<u16, Peer>, id: u16, role: u8, password: &str) {
+        let Some(peer) = peers.get_mut(&id) else { return };
+        let could_ban = self.rights(peer).ban;
+        peer.role = role;
+        let name = &self.roles[role as usize].0.name;
+        self.remember(peer, Some((name, password)));
+        let rights = self.rights(peer);
+        let admin = rights.kick || rights.ban;
+        let shield = admin && !peer.user.admin;
+        peer.user.admin = admin;
+        if rights.ban && !could_ban {
+            Self::tell(peer, &encode(&ToClient::Bans(self.bans.lock().list())));
+        }
+        let member = peer.member();
+        if shield {
+            Self::everyone(peers, &ToClient::Admin(id));
+        }
+        Self::modern(peers, &ToClient::Members(vec![member]));
     }
 
     /// Forgets somebody who left or, if there is a reason to tell them, has to. In that
@@ -251,19 +356,6 @@ impl Shared {
     fn remove(&self, peers: &mut BTreeMap<u16, Peer>, id: u16, why: Option<String>) {
         let Some(peer) = peers.remove(&id) else { return };
         if let Some(why) = why {
-            // Nobody who comes later has to read what they wrote.
-            for talk in self.talk.lock().values_mut() {
-                talk.retain(|k| k.said.from != id);
-                for kept in talk {
-                    let reactions = &mut kept.said.reactions;
-                    let theirs = reactions.iter().filter(|r| r.names.contains(&peer.user.name)).map(|r| r.emoji);
-                    let theirs: Vec<_> = theirs.collect();
-                    if !theirs.is_empty() {
-                        theirs.iter().for_each(|e| _ = react(reactions, &peer.user.name, *e, false));
-                        *kept = Kept::new(kept.said.clone());
-                    }
-                }
-            }
             Self::tell(&peer, &encode(&ToClient::Dismissed(why)));
             tokio::spawn(async move {
                 // They hang up when they have read it.
@@ -271,75 +363,11 @@ impl Shared {
                 peer.connection.close(0u32.into(), b"");
             });
         }
+        self.files.lock().drop_loose(&self.disk, peer.author);
         Self::everyone(peers, &ToClient::Left(id));
         let mut gone = self.gone.lock();
         gone.truncate(31);
         gone.push_front((peer.user, peer.machines));
-    }
-
-    /// What was written before somebody came to a channel.
-    fn catch_up(&self, peer: &Peer) {
-        if peer.reads_chat {
-            let talk = self.talk.lock();
-            talk.get(&peer.user.channel).into_iter().flatten().for_each(|k| Self::tell(peer, &k.message));
-        }
-    }
-
-    fn pass_on(&self, peers: &mut BTreeMap<u16, Peer>, id: u16, to: Option<u16>, text: &str) {
-        let text = tidy_said(text);
-        let Some(me) = peers.get_mut(&id).filter(|p| p.reads_chat && !text.is_empty()) else { return };
-        let notice = |text: &str| encode(&ToClient::Notice(text.into()));
-        if !me.writing.take(1.0) {
-            return Self::tell(me, &notice("Not sent: too many messages at once."));
-        }
-        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let number = self.number.fetch_add(1, Ordering::Relaxed) + 1;
-        let name = me.user.name.clone();
-        let said =
-            |old| Said { number, from: id, name: name.clone(), to, at, old, text: text.clone(), reactions: Vec::new() };
-        let message = encode(&ToClient::Said(said(false)));
-        let channel = me.user.channel;
-        let Some(to) = to else {
-            let mut talk = self.talk.lock();
-            let talk = talk.entry(channel).or_default();
-            if talk.len() == TALK {
-                talk.pop_front();
-            }
-            talk.push_back(Kept::new(said(true)));
-            let there = |p: &&Peer| p.reads_chat && p.user.channel == channel;
-            return peers.values().filter(there).for_each(|p| Self::tell(p, &message));
-        };
-        let me = &peers[&id];
-        match peers.get(&to).filter(|_| to != id) {
-            Some(p) if p.reads_chat => [p, me].into_iter().for_each(|p| Self::tell(p, &message)),
-            Some(_) => Self::tell(me, &notice("Not sent: their CRATE is too old for messages.")),
-            None => Self::tell(me, &notice("Not sent: they have left.")),
-        }
-    }
-
-    /// Those between two people are not kept, so only they know whether the message exists.
-    fn react(&self, peers: &mut BTreeMap<u16, Peer>, id: u16, (to, number, emoji, on): (Option<u16>, u64, char, bool)) {
-        let Some(me) = peers.get_mut(&id).filter(|p| p.reads_chat && is_emoji(emoji)) else { return };
-        if !me.reacting.take(1.0) {
-            return Self::tell(me, &encode(&ToClient::Notice("Too many reactions at once.".into())));
-        }
-        let (name, channel) = (me.user.name.clone(), me.user.channel);
-        let message = encode(&ToClient::Reacted { from: id, name: name.clone(), to, number, emoji, on });
-        if let Some(to) = to.filter(|to| *to != id) {
-            if let Some(p) = peers.get(&to).filter(|p| p.reads_chat) {
-                [p, &peers[&id]].into_iter().for_each(|p| Self::tell(p, &message));
-            }
-            return;
-        }
-        let mut talk = self.talk.lock();
-        let Some(kept) = talk.get_mut(&channel).and_then(|t| t.iter_mut().find(|k| k.said.number == number)) else {
-            return;
-        };
-        if to.is_none() && react(&mut kept.said.reactions, &name, emoji, on) {
-            *kept = Kept::new(kept.said.clone());
-            let there = |p: &&Peer| p.reads_chat && p.user.channel == channel;
-            peers.values().filter(there).for_each(|p| Self::tell(p, &message));
-        }
     }
 
     fn everyone(peers: &BTreeMap<u16, Peer>, message: &ToClient) {
@@ -358,7 +386,7 @@ pub struct Server {
 impl Server {
     /// Must be called within a Tokio runtime.
     pub fn bind(config: Config, identity: &Identity) -> Result<Self> {
-        let channels = config.channel_list()?;
+        let (channels, roles) = (config.channel_list()?, roles::list(&config)?);
         #[allow(deprecated)] // post-quantum key exchange would need a C toolchain
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut tls = rustls::ServerConfig::builder_with_provider(provider)
@@ -379,7 +407,7 @@ impl Server {
             // What one connection can make us hold in memory.
             .stream_receive_window(65_536u32.into())
             .receive_window(65_536u32.into())
-            .send_window(1 << 20)
+            .send_window(SEND_WINDOW)
             .datagram_receive_buffer_size(Some(64 * 1024))
             // Late voice is useless voice: keep queues short.
             .datagram_send_buffer_size(48 * 1024)
@@ -400,17 +428,22 @@ impl Server {
         Ok(Self {
             endpoint,
             shared: Arc::new(Shared {
+                talks: Mutex::new(chat::Talks::new(&config)),
                 config,
                 channels,
+                roles,
+                disk: Default::default(),
+                files: Default::default(),
+                people: Default::default(),
+                sending: Semaphore::new(32),
+                fetching: Arc::new(Semaphore::new(4)),
+                nearby_links: Default::default(),
                 peers: RwLock::new((BTreeMap::new(), 0)),
                 doorman: Default::default(),
                 bans: Default::default(),
                 gone: Default::default(),
-                talk: Default::default(),
                 // Not the same again after a restart, as clients may still have the old ones.
-                number: AtomicU64::new(
-                    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() << 20,
-                ),
+                number: AtomicU64::new(now() << 20),
             }),
         })
     }
@@ -419,10 +452,29 @@ impl Server {
         Ok(self.endpoint.local_addr()?)
     }
 
-    /// Remembers bans in this folder, and enforces those already there.
-    pub fn keep_bans_in(&self, folder: &Path) -> Result<()> {
-        *self.shared.bans.lock() = Bans::load(folder)?;
+    /// Remembers bans, roles, messages and files in this folder, beginning with those that
+    /// are already there. Without this, all but the files last until the server ends.
+    pub fn keep_in(&self, folder: &Path) -> Result<()> {
+        let (shared, config) = (&self.shared, &self.shared.config);
+        *shared.bans.lock() = Bans::load(folder)?;
+        let talks = chat::Talks::load(config, &folder.join("chat"))?;
+        let mut people = People::load(folder)?;
+        let (message, author) = talks.last();
+        // The clock may have been ahead.
+        shared.number.fetch_max(message, Ordering::Relaxed);
+        people.skip(author);
+        if config.files || config.image_previews {
+            *shared.files.lock() = Files::load(&folder.join("files"), u64::from(config.files_total_mb) << 20)?;
+        }
+        (*shared.talks.lock(), *shared.people.lock()) = (talks, people);
         Ok(())
+    }
+
+    /// Lets links lead to this computer and those next to it. Only for tests: whoever can
+    /// write a message could look around there.
+    #[doc(hidden)]
+    pub fn trust_nearby_links(&self) {
+        self.shared.nearby_links.store(true, Ordering::Relaxed);
     }
 
     /// To keep an eye on it while it serves.
@@ -435,12 +487,15 @@ impl Server {
         tokio::select! {
             _ = self.accept() => {}
             _ = self.shared.spread_news() => {}
+            _ = self.shared.tidy_up() => {}
             _ = stop => {}
         }
         self.endpoint.close(0u32.into(), b"server stopped");
         // Who still waits at the door hears it as well; after that this ends by itself.
         self.accept().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), self.endpoint.wait_idle()).await;
+        self.shared.talks.lock().tidy_up(&self.shared.disk);
+        self.shared.disk.flush();
     }
 
     async fn accept(&self) {
@@ -738,6 +793,14 @@ async fn session(shared: Arc<Shared>, incoming: quinn::Incoming, mut visit: Visi
         }
         anyhow::Ok(())
     };
+    let transfers = async {
+        loop {
+            let (send, receive) = connection.accept_bi().await?;
+            let transfer = files::transfer(shared.clone(), id, connection.clone(), send, receive);
+            // Whatever goes wrong there, they have been told or are gone.
+            tokio::spawn(async move { drop(transfer.await) });
+        }
+    };
     let voice = async {
         // 100 packets a second is normal speech.
         let mut packets = Allowance::new(150.0, 200.0);
@@ -753,7 +816,8 @@ async fn session(shared: Arc<Shared>, incoming: quinn::Incoming, mut visit: Visi
         };
         Err(end.into())
     };
-    let result = tokio::select! { r = tell(outbox, &mut send) => r, r = reader => r, r = voice => r };
+    let result =
+        tokio::select! { r = tell(outbox, &mut send) => r, r = reader => r, r = voice => r, r = transfers => r };
 
     if !shared.peers.read().0.contains_key(&id) {
         // Dismissed; there is a limit to how long this takes.
@@ -817,7 +881,9 @@ fn admit(
     let id = *last_id;
     let taken = |n: &str| peers.values().any(|p| p.user.name == n);
     let name = std::iter::once(name.clone()).chain((1..).map(|i| format!("{name} ({i})"))).find(|n| !taken(n)).unwrap();
-    let user = User { id, name, channel: 0, status: Status::default(), admin: false };
+    let (author, role) = shared.people.lock().meet(&machines, &shared.roles);
+    let rights = shared.roles[role as usize].0.rights;
+    let user = User { id, name, channel: 0, status: Status::default(), admin: rights.kick || rights.ban };
     let about = Person { id, country: None, quality: None };
     let peer = Peer {
         user: user.clone(),
@@ -826,24 +892,31 @@ fn admit(
         machines,
         control,
         connection: connection.clone(),
-        reads_chat: false,
+        author,
+        role,
+        modern: false,
         writing: Allowance::new(0.5, 8.0),
         reacting: Allowance::new(1.0, 10.0),
+        changing: Allowance::new(1.0, 20.0),
     };
     Shared::everyone(peers, &ToClient::Joined(user.clone()));
+    Shared::modern(peers, &ToClient::Members(vec![peer.member()]));
     let welcome = ToClient::Welcome {
         id,
         server: shared.config.name.clone(),
         rules: Rules {
             voice_bits: shared.config.voice_kbps.clamp(24, 160) * 1000,
-            voice_activation: shared.config.voice_activation,
-            administrators: !shared.config.admin_password.is_empty(),
+            voice_activation: rights.voice_activation,
+            administrators: shared.roles.iter().any(|(_, password)| !password.is_empty()),
         },
         channels: shared.channels.clone(),
         users: peers.values().map(|p| p.user.clone()).chain([user]).collect(),
         people: peers.values().map(|p| p.about).collect(),
     };
-    Shared::tell(&peer, &encode_welcome(&welcome, Abilities { short_packets: true, chat: shared.config.chat }));
+    Shared::tell(&peer, &encode_welcome(&welcome, Abilities { short_packets: true, modern: true }));
+    if rights.ban {
+        Shared::tell(&peer, &encode(&ToClient::Bans(shared.bans.lock().list())));
+    }
     peers.insert(id, peer);
     Ok(id)
 }
@@ -857,16 +930,25 @@ fn with_reason(what: &str, reason: &str) -> String {
     }
 }
 
-/// What only administrators can do. Whoever is none is not listened to; the client does not
-/// offer it to them.
+/// What only some roles can do, and not to those with a higher one. Whoever may not is not
+/// listened to; the client does not offer it to them.
 fn administer(shared: &Shared, me: u16, order: Order) {
     let mut guard = shared.peers.write();
     let peers = &mut guard.0;
-    let Some(admin) = peers.get(&me).filter(|p| p.user.admin) else { return };
-    let by = admin.user.name.clone();
+    let Some(admin) = peers.get(&me) else { return };
+    let (by, rights, role) = (admin.user.name.clone(), shared.rights(admin), admin.role);
+    let allowed = if matches!(order, Order::Kick { .. }) { rights.kick } else { rights.ban };
+    if !allowed {
+        return;
+    }
+    let too_high = || Shared::tell(admin, &encode(&ToClient::Notice("Their role is higher than yours.".into())));
     match order {
         Order::Kick { id, reason } => {
-            let Some(name) = peers.get(&id).filter(|_| id != me).map(|p| p.user.name.clone()) else { return };
+            let Some(them) = peers.get(&id).filter(|_| id != me) else { return };
+            if them.role < role {
+                return too_high();
+            }
+            let name = them.user.name.clone();
             let reason = tidy(&reason, MAX_REASON);
             println!("#{id} {name:?} was kicked by {by:?}: {reason}");
             shared.remove(peers, id, Some(with_reason(&format!("{by} kicked you from this server"), &reason)));
@@ -879,6 +961,11 @@ fn administer(shared: &Shared, me: u16, order: Order) {
             if same(admin) {
                 let own = "That is the PC you are using yourself.".to_owned();
                 return Shared::tell(admin, &encode(&ToClient::Notice(own)));
+            }
+            // Nor those who are here from the same PC, or were.
+            let theirs = shared.people.lock().meet_again(&machines, &shared.roles);
+            if theirs.into_iter().chain(peers.values().filter(|p| same(p)).map(|p| p.role)).any(|r| r < role) {
+                return too_high();
             }
             let reason = tidy(&reason, MAX_REASON);
             println!("#{id} {name:?} was banned by {by:?}: {reason}");
@@ -909,13 +996,13 @@ fn tell_bans(shared: &Shared, saved: Result<()>) {
     if let Err(e) = saved {
         println!("Bans could not be saved: {e:#}");
         let text = "The server could not save the list of bans. This change is lost when it restarts.";
-        shared.administrators(&ToClient::Notice(text.into()));
+        shared.who_can_ban(&ToClient::Notice(text.into()));
     }
     let list = shared.bans.lock().list();
-    shared.administrators(&ToClient::Bans(list));
+    shared.who_can_ban(&ToClient::Bans(list));
 }
 
-fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Result<()> {
+fn handle(shared: &Arc<Shared>, id: u16, address: IpAddr, message: ToServer) -> Result<()> {
     let mut guard = shared.peers.write();
     let peers = &mut guard.0;
     let Some(me) = peers.get_mut(&id) else { return Ok(()) };
@@ -963,31 +1050,41 @@ fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Resul
         ToServer::Admin(password) => {
             let mut doorman = shared.doorman.lock();
             let tries = &mut doorman.visitor(address).admins;
-            let right = &shared.config.admin_password;
-            let problem = if right.is_empty() {
+            let problem = if !shared.roles.iter().any(|(_, password)| !password.is_empty()) {
                 "This server has no administrators."
             } else if tries.is_empty() {
                 "Too many wrong passwords. Wait a minute."
-            } else if !same_password(&password, right) {
-                tries.take(1.0);
-                println!("#{id} {:?} entered a wrong administrator password", me.user.name);
-                "Wrong administrator password."
+            } else if let Some(role) = roles::for_password(&shared.roles, &password) {
+                if role > me.role {
+                    "Your role is higher than that already."
+                } else {
+                    println!("#{id} {:?} is now {:?}", me.user.name, shared.roles[role as usize].0.name);
+                    shared.set_role(peers, id, role, &password);
+                    return Ok(());
+                }
             } else {
-                me.user.admin = true;
-                println!("#{id} {:?} is an administrator", me.user.name);
-                Shared::tell(me, &encode(&ToClient::Bans(shared.bans.lock().list())));
-                Shared::everyone(peers, &ToClient::Admin(id));
-                return Ok(());
+                tries.take(1.0);
+                println!("#{id} {:?} entered a wrong password for a role", me.user.name);
+                "Wrong password."
             };
             Shared::tell(me, &encode(&ToClient::Notice(problem.into())));
         }
-        ToServer::ReadsChat => {
-            if shared.config.chat && !std::mem::replace(&mut me.reads_chat, true) {
-                shared.catch_up(me);
+        ToServer::Modern => shared.welcome_modern(peers, id),
+        ToServer::Say { to, text, files } => shared.pass_on(peers, id, to, (&text, &files)),
+        ToServer::React { to, number, emoji, on } => shared.react(peers, id, (to, number, emoji, on)),
+        ToServer::Change { to, number, text } => shared.change(peers, id, to, number, text),
+        ToServer::DeleteAll(author) => shared.delete_all(peers, &peers[&id], author),
+        ToServer::Earlier(before) => shared.earlier(me, before),
+        ToServer::GiveRole { id: whom, role } => {
+            let (mine, rights, by) = (me.role, shared.rights(me), me.user.name.clone());
+            // Neither to those above oneself, nor to be above oneself.
+            let fits = |p: &&Peer| p.role >= mine && role >= mine && p.role != role;
+            let known = shared.roles.get(role as usize).filter(|_| rights.give_roles);
+            if let (Some(p), Some((new, _))) = (peers.get(&whom).filter(fits), known) {
+                println!("#{whom} {:?} is now {:?}, says {by:?}", p.user.name, new.name);
+                shared.set_role(peers, whom, role, "");
             }
         }
-        ToServer::Say { to, text } => shared.pass_on(peers, id, to, &text),
-        ToServer::React { to, number, emoji, on } => shared.react(peers, id, (to, number, emoji, on)),
         ToServer::Order(order) => {
             drop(guard);
             administer(shared, id, order);

@@ -5,6 +5,7 @@
 
 use acre_client::{console, install, setup, test_voice};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::StationsAndDesktops::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -44,6 +45,49 @@ fn answering<T>(desktop: usize, buttons: &[i32], during: impl FnOnce() -> T) -> 
     })
 }
 
+/// Types this as the name of a file and chooses it, or cancels.
+fn choosing(desktop: usize, name: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    unsafe extern "system" fn field(window: HWND, found: LPARAM) -> i32 {
+        let mut class = [0; 20];
+        let n = unsafe { GetClassNameW(window, class.as_mut_ptr(), 20) } as usize;
+        let above = unsafe { GetClassNameW(GetParent(window), class[n..].as_mut_ptr(), 20 - n as i32) } as usize;
+        let is = String::from_utf16_lossy(&class[..n + above]) == "EditComboBox";
+        if is {
+            unsafe { *(found as *mut HWND) = window };
+        }
+        i32::from(!is)
+    }
+    std::thread::scope(|scope| {
+        let chooser = scope.spawn(move || unsafe {
+            assert!(SetThreadDesktop(desktop as HDESK) != 0);
+            install::choose_files()
+        });
+        let start = Instant::now();
+        while !chooser.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(20), "nothing to choose from");
+            // The first may come before it is ready; here it never says that it is visible.
+            std::thread::sleep(Duration::from_millis(200));
+            unsafe {
+                let window = FindWindowW(windows_sys::w!("#32770"), std::ptr::null());
+                let mut edit: HWND = std::ptr::null_mut();
+                EnumChildWindows(window, Some(field), &raw mut edit as LPARAM);
+                if window.is_null() || edit.is_null() {
+                    continue;
+                }
+                let button = if let Some(name) = name {
+                    let text: Vec<u16> = name.to_str().unwrap().encode_utf16().chain([0]).collect();
+                    SendMessageW(edit, WM_SETTEXT, 0, text.as_ptr() as LPARAM);
+                    IDOK
+                } else {
+                    IDCANCEL
+                };
+                PostMessageW(window, WM_COMMAND, button as usize, 0);
+            }
+        }
+        chooser.join().unwrap()
+    })
+}
+
 /// The question, and then what came of it.
 fn twice<T>(desktop: usize, during: impl FnOnce() -> T) -> T {
     answering(desktop, &[IDYES, IDOK], during)
@@ -80,6 +124,13 @@ fn questions_and_the_clipboard() {
     assert!(!places().folder.exists());
     let failed = twice(desktop, || setup::uninstall(Err(anyhow::anyhow!("no such place")), false));
     assert_ne!(format!("{failed:?}"), success);
+
+    // Files to send.
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("plan.txt");
+    std::fs::write(&file, "x").unwrap();
+    assert_eq!(choosing(desktop, Some(&file)), [file]);
+    assert!(choosing(desktop, None).is_empty());
 
     // The test voice puts its script where it can be pasted from.
     unsafe { std::env::set_var("APPDATA", &root) };

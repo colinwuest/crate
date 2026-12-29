@@ -19,7 +19,7 @@ fn main() {
     }
     // Without the usual manifest, which asks for things only used by Tauri's own dialogs.
     let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
-    let commands = tauri_build::AppManifest::new().commands(&["look", "act", "countries"]);
+    let commands = tauri_build::AppManifest::new().commands(&["look", "more", "act", "countries"]);
     let attributes = tauri_build::Attributes::new().windows_attributes(windows).app_manifest(commands);
     tauri_build::try_build(attributes).expect("embedding the icon needs the Windows SDK");
 }

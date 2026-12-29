@@ -59,6 +59,8 @@ function update(node, d) {
     if (node.data !== String(d)) node.data = d;
     return;
   }
+  // Whoever makes it says that way that nothing is different.
+  if (node[DRAWN] === d) return;
   const before = node[DRAWN].props;
   fill(node, d.inside);
   for (const name of Object.keys(before)) if (!(name in d.props)) change(node, name, undefined, before[name]);

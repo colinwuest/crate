@@ -2,6 +2,7 @@
 //! has been clicked; what that means is decided by a `Stage`.
 
 use crate::country;
+use crate::transfer::Picture;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use tauri::ipc::Response;
 use tauri::utils::config::Color;
 use tauri::{
-    AppHandle, Monitor, PhysicalPosition, State, Theme, UserAttentionType, WebviewUrl, WebviewWindow,
+    AppHandle, DragDropEvent, Monitor, PhysicalPosition, State, Theme, UserAttentionType, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use tokio::sync::Notify;
@@ -26,6 +27,16 @@ pub trait Stage: Send {
     fn pause(&self) -> Duration {
         Duration::from_millis(100)
     }
+    /// What is too much to be in every view. The page asks for it when the view says so.
+    fn more(&mut self) -> Value {
+        Value::Null
+    }
+    /// Finds a picture the page wants to show, by its number.
+    fn picture(&mut self, _: u64, show: Box<dyn FnOnce(Picture) + Send>) {
+        show(None);
+    }
+    /// Files have been dropped on the window.
+    fn dropped(&mut self, _: Vec<PathBuf>) {}
     /// The window is about to close, and this is where it was.
     fn leave(&mut self, _: Place) {}
 }
@@ -161,6 +172,12 @@ async fn look(window: WebviewWindow, screen: State<'_, Arc<Screen>>, known: u64)
 }
 
 #[tauri::command]
+async fn more(screen: State<'_, Arc<Screen>>) -> Result<Response, ()> {
+    let more = screen.stage.lock().0.as_mut().map_or(Value::Null, |s| s.more());
+    Ok(Response::new(more.to_string()))
+}
+
+#[tauri::command]
 async fn act(screen: State<'_, Arc<Screen>>, action: Value) -> Result<(), String> {
     let on = Arc::clone(&screen);
     // This may have to wait, such as for a connection to end, which is not allowed right here.
@@ -174,6 +191,19 @@ async fn act(screen: State<'_, Arc<Screen>>, action: Value) -> Result<(), String
     result.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
 }
 
+/// What the page gets for `http://picture.localhost/<number>`.
+fn respond(found: Picture) -> tauri::http::Response<Vec<u8>> {
+    let (status, kind, data) = found.map_or((404, "text/plain", Vec::new()), |(k, d)| (200, k, d.to_vec()));
+    tauri::http::Response::builder()
+        .status(status)
+        .header("Content-Type", kind)
+        .header("X-Content-Type-Options", "nosniff")
+        // Nothing of it stays on the disk.
+        .header("Cache-Control", "no-store")
+        .body(data)
+        .expect("nothing in it can fail")
+}
+
 /// Codes and names, in the order of the pictures.
 #[tauri::command]
 fn countries() -> Vec<(&'static str, &'static str)> {
@@ -184,17 +214,32 @@ fn countries() -> Vec<(&'static str, &'static str)> {
 pub fn show(stage: Box<dyn Stage>, options: Options, ready: impl FnOnce(&WebviewWindow)) -> tauri::Result<()> {
     let screen = Screen { stage: Mutex::new((Some(stage), 0)), last: Default::default(), acted: Notify::new() };
     let screen = Arc::new(screen);
+    let pictures = screen.clone();
     let app = tauri::Builder::default()
         .any_thread()
+        .register_asynchronous_uri_scheme_protocol("picture", move |_, request, responder| {
+            let (id, screen) = (request.uri().path().trim_matches('/').parse(), pictures.clone());
+            // Not here, where the window is drawn: others may have the stage right now.
+            std::thread::spawn(move || {
+                let show: Box<dyn FnOnce(Picture) + Send> = Box::new(|found| responder.respond(respond(found)));
+                match (id, &mut screen.stage.lock().0) {
+                    (Ok(id), Some(stage)) => stage.picture(id, show),
+                    _ => show(None),
+                }
+            });
+        })
         .manage(screen.clone())
-        .invoke_handler(tauri::generate_handler![look, act, countries])
+        .invoke_handler(tauri::generate_handler![look, act, more, countries])
         .build(tauri::generate_context!())?;
     let window = window(app.handle(), options)?;
     let (closing, on) = (window.clone(), screen.clone());
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { .. } = event {
-            on.leave(&closing);
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { .. } => on.leave(&closing),
+        WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+            let (paths, on) = (paths.clone(), on.clone());
+            std::thread::spawn(move || on.stage.lock().0.iter_mut().for_each(|s| s.dropped(paths.clone())));
         }
+        _ => {}
     });
     ready(&window);
     app.run_return(|_, _| {});
@@ -216,6 +261,8 @@ fn window(app: &AppHandle, options: Options) -> tauri::Result<WebviewWindow> {
         .data_directory(options.folder)
         // Until the page is there.
         .visible(false)
+        // Not before there is something to see, either.
+        .focused(false)
         .background_color(Color(24, 32, 35, 255))
         // The page is all there is.
         .on_navigation(|url| url.host_str() == Some("tauri.localhost"))

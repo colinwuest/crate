@@ -58,7 +58,7 @@ async fn starts_serves_and_says_goodbye() {
         .unwrap();
     let mut child = start(&folder);
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
-    assert!(lines.next().unwrap().contains("everyone who can join can become an administrator"));
+    assert!(lines.next().unwrap().contains("everyone who can join can take it"));
     assert!(lines.any(|l| l.starts_with("Listening")));
     stop(&child);
     child.wait().unwrap();

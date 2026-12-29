@@ -7,8 +7,12 @@ use crate::config::{Activation, Config};
 use crate::echo::{both_sides, Played};
 use crate::jitter::Stream;
 use crate::stats::{Report, Stats, Totals};
+use crate::transfer::Transfers;
 use acre_core::{channel, Action, Engine, Whereabouts, FRAME};
-use acre_proto::{Ban, Channel, Country, Order, Person, Quality, Status, ToClient, ToServer, User, Voice};
+use acre_proto::{
+    tidy_name, Ban, Channel, Country, House, Member, Order, Person, Quality, Rights, Status, ToClient, ToServer, User,
+    Voice,
+};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
@@ -28,12 +32,17 @@ pub struct Online {
     stats: Stats,
     /// Country and connection of everyone, as far as told.
     people: HashMap<u16, Person>,
-    /// Whether one can become an administrator here.
+    /// Whether there are passwords for roles here.
     pub administrators: bool,
-    /// Whether people can write to each other here.
-    pub chat: bool,
-    /// Only administrators get these.
+    /// How things are here; servers from before CRATE 0.3 do not say.
+    pub house: Option<House>,
+    members: HashMap<u16, Member>,
+    /// Only those who may ban get these.
     pub bans: Vec<Ban>,
+    /// What transfers run on.
+    runtime: tokio::runtime::Handle,
+    /// Tells servers apart.
+    identity: String,
     told_country: Option<Country>,
     told_quality: Option<(Quality, Instant)>,
     /// Voice from people who have since left, so that totals never shrink.
@@ -69,8 +78,49 @@ impl Online {
         }
     }
 
-    pub fn am_admin(&self) -> bool {
-        self.users.get(&self.id).is_some_and(|u| u.admin)
+    pub fn connection(&self) -> quinn::Connection {
+        self.connection.clone()
+    }
+
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.runtime.clone()
+    }
+
+    /// The one at the other end, if something is between `from` and `to`; `Some(None)` if it
+    /// is in the channel, and nothing if nobody knows who that is.
+    fn other(&self, from: u16, to: Option<u16>) -> Option<Option<u64>> {
+        let Some(to) = to else { return Some(None) };
+        let other = if from == self.id { to } else { from };
+        self.members.get(&other).map(|m| Some(m.author))
+    }
+
+    pub fn member(&self, id: u16) -> Option<&Member> {
+        self.members.get(&id)
+    }
+
+    /// Who is here under that number as an author.
+    pub fn present(&self, author: u64) -> Option<&User> {
+        self.members.values().find(|m| m.author == author).and_then(|m| self.users.get(&m.id))
+    }
+
+    pub fn role(&self, id: u16) -> Option<&acre_proto::Role> {
+        self.house.as_ref()?.roles.get(self.members.get(&id)?.role as usize)
+    }
+
+    /// What we may do here.
+    pub fn rights(&self) -> Rights {
+        let admin = self.users.get(&self.id).is_some_and(|u| u.admin);
+        // Before there were roles.
+        let old = Rights { kick: admin, ban: admin, ..Rights::default() };
+        if self.house.is_none() {
+            return old;
+        }
+        self.role(self.id).map_or_else(Rights::default, |r| r.rights)
+    }
+
+    /// Whether people can write to each other here.
+    pub fn chat(&self) -> bool {
+        self.house.as_ref().is_some_and(|h| h.chat)
     }
 
     pub fn my_channel(&self) -> u16 {
@@ -118,6 +168,7 @@ pub struct State {
     /// What the user should know now, and since when they can see it.
     pub warning: Option<(String, Instant)>,
     pub chat: Chat,
+    pub transfers: Transfers,
     streams: HashMap<u16, Stream>,
     /// "Stopped talking" messages held until the talker's last words have played.
     stopping: HashMap<u16, (String, Instant)>,
@@ -172,6 +223,7 @@ impl State {
             notices: VecDeque::new(),
             warning: None,
             chat: Chat::default(),
+            transfers: Transfers::default(),
             streams: HashMap::new(),
             stopping: HashMap::new(),
             game: None,
@@ -368,23 +420,62 @@ impl State {
         id.is_some()
     }
 
-    /// Writes to the person of that name, or to everyone in the channel.
-    pub fn say(&mut self, to: Option<&str>, text: String) {
-        self.write(to, |to| ToServer::Say { to, text });
+    /// Writes to that person, or to everyone in the channel. Files that are ready go with it.
+    pub fn say(&mut self, to: Option<u64>, text: String) {
+        if let Some(to) = self.address(to) {
+            // For whoever it was about before.
+            let files = self.transfers.take(to.0);
+            self.send(ToServer::Say { to: to.1, text, files });
+        }
     }
 
     /// Adds a reaction to a message there, or takes it back.
-    pub fn react(&mut self, to: Option<&str>, number: u64, emoji: char, on: bool) {
-        self.write(to, |to| ToServer::React { to, number, emoji, on });
+    pub fn react(&mut self, to: Option<u64>, number: u64, emoji: char, on: bool) {
+        if let Some((_, to)) = self.address(to) {
+            self.send(ToServer::React { to, number, emoji, on });
+        }
     }
 
-    fn write(&mut self, to: Option<&str>, message: impl FnOnce(Option<u16>) -> ToServer) {
-        let Some(o) = self.online() else { return };
-        let id = to.map(|name| o.users.values().find(|u| u.name == name).map(|u| u.id));
-        match id {
-            Some(None) => self.warn(format!("{} is not here any more.", to.unwrap_or_default())),
-            _ => self.send(message(id.flatten())),
+    /// Edits a message, or deletes it if there is no text.
+    pub fn change(&mut self, to: Option<u64>, number: u64, text: Option<String>) {
+        let gone = to.is_some_and(|who| self.online().is_none_or(|o| o.present(who).is_none()));
+        if gone && text.is_none() {
+            // They keep theirs, but that is no reason to keep ours.
+            let me = acre_proto::Author { number: self.chat.me, name: String::new() };
+            return self.chat.change(to, true, number, acre_proto::Change::Deleted(me));
         }
+        if let Some((_, to)) = self.address(to) {
+            self.send(ToServer::Change { to, number, text });
+        }
+    }
+
+    /// Everything in the channel, or all by one author there.
+    pub fn delete_all(&mut self, author: Option<u64>) {
+        self.send(ToServer::DeleteAll(author));
+    }
+
+    /// Asks for messages from before those that are there, unless that has been done.
+    pub fn earlier(&mut self) {
+        let first = self.chat.channel.lines.front().map(|s| s.number);
+        if let (Some(first), true) = (first, std::mem::take(&mut self.chat.channel.more)) {
+            self.send(ToServer::Earlier(first));
+        }
+    }
+
+    pub fn give_role(&mut self, id: u16, role: u8) {
+        self.send(ToServer::GiveRole { id, role });
+    }
+
+    /// The same person as the server knows them, if they are here.
+    #[allow(clippy::type_complexity)]
+    fn address(&mut self, to: Option<u64>) -> Option<(Option<u64>, Option<u16>)> {
+        let Some(who) = to else { return Some((None, None)) };
+        let id = self.online()?.present(who).map(|u| u.id);
+        if id.is_none() {
+            let name = self.chat.people.get(&who).map_or("This person", |c| &c.name).to_owned();
+            self.warn(format!("{name} is not here any more."));
+        }
+        id.map(|id| (to, Some(id)))
     }
 
     pub fn become_admin(&mut self, password: String) {
@@ -420,7 +511,8 @@ impl State {
     pub fn on_online(
         &mut self,
         welcome: ToClient,
-        chat: bool,
+        modern: bool,
+        identity: String,
         outbox: UnboundedSender<ToServer>,
         connection: quinn::Connection,
     ) {
@@ -438,8 +530,11 @@ impl State {
             stats: Stats::default(),
             people: people.into_iter().map(|p| (p.id, p)).collect(),
             administrators: rules.administrators,
-            chat,
+            house: None,
+            members: HashMap::new(),
             bans: Vec::new(),
+            runtime: tokio::runtime::Handle::current(),
+            identity,
             told_country: None,
             told_quality: None,
             departed: (0, 0),
@@ -451,9 +546,9 @@ impl State {
         self.retry_at = None;
         self.engine.on_voice_connected(id);
         self.settle();
-        self.chat.channel = Default::default();
-        if chat {
-            self.send(ToServer::ReadsChat);
+        self.chat.leave_channel();
+        if modern {
+            self.send(ToServer::Modern);
         }
         if let Some(password) = self.admin_password.take() {
             self.become_admin(password);
@@ -470,6 +565,11 @@ impl State {
             self.notice("Disconnected from the voice server.");
         }
         self.forget_everyone();
+        self.transfers.news += 1;
+        // The server has forgotten them, too.
+        self.transfers.uploads.clear();
+        self.transfers.downloads.retain(|_, d| d.path.is_some());
+        self.chat.save();
         self.link = next;
         self.settle();
     }
@@ -517,6 +617,7 @@ impl State {
             }
             ToClient::Left(id) => {
                 o.people.remove(&id);
+                o.members.remove(&id);
                 if let Some(u) = o.users.remove(&id) {
                     self.notice(format!("{} disconnected.", u.name));
                 }
@@ -527,7 +628,7 @@ impl State {
                 let before = std::mem::replace(&mut u.channel, channel);
                 if id == me {
                     // The server sends what was written there.
-                    self.chat.channel = Default::default();
+                    self.chat.leave_channel();
                     self.forget_everyone();
                     self.engine.announce_again();
                 } else if channel == here {
@@ -547,20 +648,70 @@ impl State {
                 if let Some(u) = o.users.get_mut(&id) {
                     u.admin = true;
                 }
+                // Others remember who one is by themselves.
+                let forgetful = o.house.is_none();
                 if id == me {
-                    self.admin_password = self.tried_password.take();
+                    self.admin_password = self.tried_password.take().filter(|_| forgetful);
                 }
             }
             ToClient::Bans(bans) => o.bans = bans,
+            ToClient::House(mut house) => {
+                house.roles.iter_mut().for_each(|r| r.name = tidy_name(&r.name));
+                let folder = self.config_path.as_ref().and_then(|p| p.parent());
+                let name: String = o.identity.chars().take(32).collect();
+                let path = folder.map(|f| f.join("messages").join(format!("{name}.json")));
+                self.chat.begin(house.author, path);
+                o.house = Some(house);
+            }
+            ToClient::Members(members) => {
+                let before = o.members.get(&me).map(|m| m.role);
+                for m in members.into_iter().filter(|m| o.users.contains_key(&m.id)) {
+                    o.members.insert(m.id, m);
+                    if let Some(u) = o.users.get(&m.id).filter(|_| self.chat.people.contains_key(&m.author)) {
+                        // They may have another name now.
+                        self.chat.people.get_mut(&m.author).expect("just been there").name = tidy_name(&u.name);
+                    }
+                }
+                let (now, rights) = (o.role(me).map(|r| r.name.clone()), o.rights());
+                if !rights.ban {
+                    o.bans.clear();
+                }
+                let changed = before.is_some() && before != o.members.get(&me).map(|m| m.role);
+                self.voice_activation = rights.voice_activation;
+                if let Some(name) = now.filter(|_| changed) {
+                    self.warn(if name.is_empty() {
+                        "You have no role any more.".to_owned()
+                    } else {
+                        format!("Your role is now {name}.")
+                    });
+                }
+            }
             ToClient::Said(said) => {
-                let whom = said.to.and_then(|id| o.users.get(&id)).map(|u| u.name.as_str());
-                self.chat.add(said, me, whom);
+                let with = match said.to {
+                    None => None,
+                    Some(to) if said.author.number == self.chat.me => {
+                        let (Some(m), Some(u)) = (o.members.get(&to), o.users.get(&to)) else { return };
+                        Some((m.author, u.name.clone()))
+                    }
+                    Some(_) => Some((said.author.number, said.author.name.clone())),
+                };
+                self.chat.add(said, with.as_ref().map(|(who, name)| (*who, name.as_str())));
             }
-            ToClient::Reacted { from, name, to, number, emoji, on } => {
-                let whom = to.and_then(|id| o.users.get(&id)).map(|u| u.name.as_str());
-                let with = to.is_some().then(|| if from == me { whom.unwrap_or_default() } else { &name });
-                self.chat.react(with, number, &name, emoji, on);
+            ToClient::Reacted { from, author, to, number, emoji, on } => {
+                if let Some(with) = o.other(from, to) {
+                    self.chat.react(with, number, &author, emoji, on);
+                }
             }
+            ToClient::Changed { from, to, number, change } => {
+                if let Some(with) = o.other(from, to) {
+                    self.chat.change(with, from == me, number, change);
+                }
+            }
+            ToClient::DeletedAll { author, by } => {
+                self.chat.delete_all(author);
+                self.notice(format!("{} deleted messages in this channel.", by.name));
+            }
+            ToClient::Earlier(more) => self.chat.channel.more = more,
             ToClient::Welcome { .. } | ToClient::Refused(_) | ToClient::Dismissed(_) => {}
         }
         self.settle();
@@ -616,6 +767,7 @@ impl State {
                     path.rtt,
                 );
                 o.introduce(self.config.country.country());
+                self.chat.save();
             }
         }
         self.settle();

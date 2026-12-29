@@ -116,6 +116,7 @@ impl Network {
         s.problems.remove("connection");
         s.forget_admin_password();
         s.chat = Default::default();
+        s.transfers = Default::default();
     }
 }
 
@@ -193,6 +194,7 @@ async fn session(state: &Shared) -> Result<()> {
         .max_idle_timeout(Some(Duration::from_secs(8).try_into()?))
         // Often enough to keep ping and loss current while nobody talks.
         .keep_alive_interval(Some(Duration::from_secs(2)))
+        .send_window(SEND_WINDOW)
         .datagram_send_buffer_size(16 * 1024);
     config.transport_config(Arc::new(transport));
 
@@ -228,6 +230,7 @@ async fn session(state: &Shared) -> Result<()> {
     let (outbox, queue) = tokio::sync::mpsc::unbounded_channel::<ToServer>();
     {
         let mut s = state.lock();
+        let known = identity.clone();
         if pinned.expected.is_none() {
             s.notice(format!("First connection to {server}; its identity {}… is now remembered.", &identity[..16]));
             s.config.known_servers.insert(server, identity);
@@ -235,7 +238,7 @@ async fn session(state: &Shared) -> Result<()> {
         }
         s.problems.remove("connection");
         s.voice_packet = if can.short_packets { codec::PACKET } else { codec::LONG_PACKET };
-        s.on_online(welcome, can.chat, outbox, connection.clone());
+        s.on_online(welcome, can.modern, known, outbox, connection.clone());
     }
 
     tokio::select! {

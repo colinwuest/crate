@@ -317,6 +317,48 @@ pub fn missing_webview() {
     }
 }
 
+/// Where files from the internet go.
+pub fn downloads() -> PathBuf {
+    let found = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok().and_then(|path| {
+            let text = path.to_string().ok();
+            CoTaskMemFree(Some(path.0.cast()));
+            text
+        })
+    };
+    found.map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+/// Asks for files, in the usual window for that.
+pub fn choose_files() -> Vec<PathBuf> {
+    let ask = || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dialog.SetOptions(dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST)?;
+        // In front of our own window. Any other would not be usable meanwhile.
+        let (front, mut program) = (GetForegroundWindow(), 0);
+        GetWindowThreadProcessId(front, Some(&mut program));
+        dialog.Show((program == std::process::id()).then_some(front))?;
+        let chosen = dialog.GetResults()?;
+        let mut files = Vec::new();
+        for i in 0..chosen.GetCount()? {
+            let path = chosen.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            files.extend(path.to_string().map(PathBuf::from));
+            CoTaskMemFree(Some(path.0.cast()));
+        }
+        windows::core::Result::Ok(files)
+    };
+    // An error means that nothing was chosen, too.
+    ask().unwrap_or_default()
+}
+
+/// Shows a file in its folder, without opening it.
+pub fn reveal(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    // No name on Windows has a quote in it.
+    let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+}
+
 /// In the browser.
 pub fn open_page(address: &str) {
     let nothing = PCWSTR::null();

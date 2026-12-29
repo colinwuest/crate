@@ -6,6 +6,7 @@
 use anyhow::{bail, Context, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 /// Both sides need the same one.
 pub const VERSION: u16 = 2;
@@ -26,6 +27,12 @@ pub const MAX_PLUGIN_TEXT: usize = 1024;
 /// Characters and lines in one written message.
 pub const MAX_SAID: usize = 500;
 pub const MAX_LINES: usize = 20;
+/// Files with one message.
+pub const MAX_FILES: usize = 10;
+/// Largest picture to be shown without asking for it.
+pub const MAX_PICTURE: u64 = 10 << 20;
+/// Characters in the name of a file.
+pub const MAX_FILE_NAME: usize = 120;
 /// Different reactions to one message, and all of them together.
 pub const MAX_EMOJI: usize = 20;
 pub const MAX_REACTIONS: usize = 100;
@@ -160,14 +167,80 @@ pub struct Rules {
     pub administrators: bool,
 }
 
+/// What a role lets people do.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Rights {
+    /// Or they have to push to talk.
+    pub voice_activation: bool,
+    pub reactions: bool,
+    /// Pictures they send, or have a link to, are shown to everyone.
+    pub image_previews: bool,
+    /// Largest file they can send; 0 for none.
+    pub file_bytes: u64,
+    pub kick: bool,
+    pub ban: bool,
+    /// Messages of others.
+    pub delete_messages: bool,
+    pub give_roles: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Role {
+    pub name: String,
+    /// Red, green and blue.
+    pub color: Option<[u8; 3]>,
+    pub rights: Rights,
+}
+
+/// Somebody, as far as it matters for what they have written: the same person tomorrow, on
+/// the same PC, has the same number.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Author {
+    pub number: u64,
+    pub name: String,
+}
+
+/// A file on the server that belongs to a message.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct File {
+    /// Cannot be guessed. Whoever knows it can have the file.
+    pub id: u64,
+    pub name: String,
+    pub size: u64,
+    /// Width and height, if it is one to be shown.
+    pub picture: Option<(u32, u32)>,
+    /// Where the server got it from, if it was not sent but only linked to.
+    pub link: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Member {
+    pub id: u16,
+    /// Their number as an author.
+    pub author: u64,
+    /// The place of their role in the list.
+    pub role: u8,
+}
+
+/// How things are on this server.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct House {
+    /// Whether people can write to each other.
+    pub chat: bool,
+    /// The highest first. The last is for everyone who has no other.
+    pub roles: Vec<Role>,
+    /// Who one is to those who read one's messages.
+    pub author: u64,
+}
+
 /// What somebody wrote.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct Said {
-    /// By which it can be told apart from all others.
+    /// By which it can be told apart from all others. Later ones have higher ones.
     pub number: u64,
-    pub from: u16,
-    /// Of the one who wrote it, who may have left since.
-    pub name: String,
+    pub author: Author,
+    /// The name of the role they had.
+    pub role: String,
     /// For whom; without that, for the channel one is in.
     pub to: Option<u16>,
     /// Seconds since 1970.
@@ -175,41 +248,210 @@ pub struct Said {
     /// From before one came here.
     pub old: bool,
     pub text: String,
+    pub files: Vec<File>,
     /// In the order in which they first appeared.
     pub reactions: Vec<Reaction>,
+    pub edited: bool,
+    /// Then nothing is left of it but who deleted it.
+    pub deleted: Option<Author>,
+}
+
+impl Said {
+    pub fn apply(&mut self, change: Change) {
+        if self.deleted.is_some() {
+            return;
+        }
+        match change {
+            Change::Text(text) => {
+                self.files.retain(|f| f.link.as_ref().is_none_or(|link| links(&text).any(|l| l == link)));
+                (self.text, self.edited) = (text, true);
+            }
+            Change::Deleted(by) => {
+                (self.text, self.files, self.reactions) = Default::default();
+                self.deleted = Some(by);
+            }
+            Change::Preview(file) => self.files.push(file),
+        }
+    }
+}
+
+/// What can happen to a message afterwards.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub enum Change {
+    Text(String),
+    Deleted(Author),
+    Preview(File),
 }
 
 /// One kind of reaction to a message, and who has it.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct Reaction {
     pub emoji: char,
-    pub names: Vec<String>,
+    pub who: Vec<Author>,
 }
 
 /// Adds somebody's reaction, or takes it back. Says whether that changed anything.
-pub fn react(reactions: &mut Vec<Reaction>, name: &str, emoji: char, on: bool) -> bool {
+pub fn react(reactions: &mut Vec<Reaction>, author: &Author, emoji: char, on: bool) -> bool {
     let place = reactions.iter().position(|r| r.emoji == emoji);
-    let had = place.and_then(|i| reactions[i].names.iter().position(|n| n == name));
+    let had = place.and_then(|i| reactions[i].who.iter().position(|a| a.number == author.number));
     match (place, had) {
         (Some(i), Some(n)) if !on => {
-            reactions[i].names.remove(n);
-            if reactions[i].names.is_empty() {
+            reactions[i].who.remove(n);
+            if reactions[i].who.is_empty() {
                 reactions.remove(i);
             }
         }
         (_, None) if on && is_emoji(emoji) => {
-            if reactions.iter().map(|r| r.names.len()).sum::<usize>() >= MAX_REACTIONS {
+            if reactions.iter().map(|r| r.who.len()).sum::<usize>() >= MAX_REACTIONS {
                 return false;
             }
             match place {
-                Some(i) => reactions[i].names.push(name.to_owned()),
-                None if reactions.len() < MAX_EMOJI => reactions.push(Reaction { emoji, names: vec![name.to_owned()] }),
+                Some(i) => reactions[i].who.push(author.clone()),
+                None if reactions.len() < MAX_EMOJI => {
+                    reactions.push(Reaction { emoji, who: vec![author.clone()] });
+                }
                 None => return false,
             }
         }
         _ => return false,
     }
     true
+}
+
+/// Addresses of web pages in a text.
+pub fn links(text: &str) -> impl Iterator<Item = &str> {
+    text.split_whitespace().filter_map(|word| {
+        let start = word.find("https://").or_else(|| word.find("http://"))?;
+        // What ends a sentence is not part of the address.
+        let link = word[start..].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\'', '>']);
+        (link.len() > 8).then_some(link)
+    })
+}
+
+/// What one connection can have under way on its streams.
+pub const SEND_WINDOW: u64 = 1 << 20;
+
+/// Sends a file only as fast as it goes without anybody noticing: voices take the same way,
+/// and as soon as that takes longer than it did, there is less of the file on it.
+pub struct Pace {
+    connection: quinn::Connection,
+    window: Window,
+}
+
+struct Window {
+    /// Bytes on their way.
+    now: f64,
+    /// The shortest time there and back.
+    best: Duration,
+    /// Whether it has been too much before. Until then it grows quickly.
+    found: bool,
+    judged: Instant,
+}
+
+impl Pace {
+    /// How much of it to send at a time.
+    pub const PIECE: usize = 16 * 1024;
+
+    pub fn new(connection: &quinn::Connection) -> Self {
+        let window = Window { now: 32_000.0, best: connection.rtt(), found: false, judged: Instant::now() };
+        connection.set_send_window(window.now as u64);
+        Self { connection: connection.clone(), window }
+    }
+
+    /// To be called before each piece.
+    pub fn adjust(&mut self) {
+        if self.window.judge(self.connection.rtt(), Instant::now()) {
+            self.connection.set_send_window(self.window.now as u64);
+        }
+    }
+}
+
+impl Drop for Pace {
+    fn drop(&mut self) {
+        self.connection.set_send_window(SEND_WINDOW);
+    }
+}
+
+impl Window {
+    const SMALLEST: f64 = 8_000.0;
+    /// So much longer it may take because of a file. Every line varies by some of that.
+    const NORMAL: Duration = Duration::from_millis(15);
+
+    /// Says whether it is another one now. Not again before what it did last can be seen.
+    fn judge(&mut self, takes: Duration, now: Instant) -> bool {
+        self.best = takes.min(self.best);
+        if now.saturating_duration_since(self.judged) < takes.max(Duration::from_millis(10)) {
+            return false;
+        }
+        self.judged = now;
+        let free = 1.0 - (takes - self.best).as_secs_f64() / (Self::NORMAL + self.best / 8).as_secs_f64();
+        self.found |= free < 0.0;
+        // The closer to the limit, the smaller the steps.
+        let step = if self.found { (free * 0.2).max(-0.3) } else { 0.5 };
+        self.now = (self.now * (1.0 + step)).clamp(Self::SMALLEST, SEND_WINDOW as f64);
+        true
+    }
+}
+
+/// The first thing on a stream of its own, on which a file travels.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub enum Transfer {
+    /// To be answered with `Go`; then the file follows, and that is answered with `Done`.
+    Put { name: String, size: u64 },
+    /// To be answered with `Go`, and the file.
+    Get { id: u64 },
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub enum TransferAnswer {
+    Go {
+        size: u64,
+    },
+    Done(File),
+    /// In words.
+    No(String),
+}
+
+/// What kind of picture it begins like, and its width and height. Only those kinds that
+/// everything can show, and none that take more memory than they are worth.
+pub fn picture(data: &[u8]) -> Option<(&'static str, u32, u32)> {
+    let small = |i: usize| Some(u32::from(u16::from_le_bytes(data.get(i..i + 2)?.try_into().ok()?)));
+    let large = |i: usize| Some(u32::from(u16::from_be_bytes(data.get(i..i + 2)?.try_into().ok()?)));
+    let three = |i: usize| Some(small(i)? | u32::from(*data.get(i + 2)?) << 16);
+    let (kind, width, height) = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let side = |i: usize| Some(large(i)? << 16 | large(i + 2)?);
+        ("image/png", side(16)?, side(20)?)
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        ("image/gif", small(6)?, small(8)?)
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
+        let (width, height) = match data.get(12..16)? {
+            b"VP8 " => (small(26)? & 0x3fff, small(28)? & 0x3fff),
+            b"VP8L" => {
+                let bits = small(21)? | small(23)? << 16;
+                ((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1)
+            }
+            b"VP8X" => (three(24)? + 1, three(27)? + 1),
+            _ => return None,
+        };
+        ("image/webp", width, height)
+    } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
+        let mut at = 2;
+        loop {
+            match data.get(at..at + 2)? {
+                [0xff, 0xff] => at += 1,
+                // Where the size is, in whatever way it is compressed.
+                [0xff, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf] => {
+                    break ("image/jpeg", large(at + 7)?, large(at + 5)?);
+                }
+                [0xff, _] => at += 2 + (large(at + 2)? as usize).max(2),
+                _ => return None,
+            }
+        }
+    } else {
+        return None;
+    };
+    let fits = width > 0 && height > 0 && u64::from(width) * u64::from(height) <= 50_000_000;
+    fits.then_some((kind, width, height))
 }
 
 /// Whether it is a picture, and not a letter to spell something with.
@@ -241,13 +483,15 @@ pub enum ToServer {
     Admin(String),
     /// Only from administrators.
     Order(Order),
-    /// Asks for what is written, as clients from before CRATE 0.3 do not know it. This and
-    /// the next only to servers that have said they take it.
-    ReadsChat,
+    /// Asks for all that clients from before CRATE 0.3 do not know. This and what follows
+    /// only to servers that have said they take it.
+    Modern,
     /// To one person, or to the channel one is in.
     Say {
         to: Option<u16>,
         text: String,
+        /// Sent before, on streams of their own.
+        files: Vec<u64>,
     },
     /// To a message in the channel one is in, or in the conversation with one person.
     React {
@@ -255,6 +499,21 @@ pub enum ToServer {
         number: u64,
         emoji: char,
         on: bool,
+    },
+    /// One's own message, unless one may delete those of others. Without a text it is deleted.
+    Change {
+        to: Option<u16>,
+        number: u64,
+        text: Option<String>,
+    },
+    /// All in the channel one is in, or all there by one author.
+    DeleteAll(Option<u64>),
+    /// For those in the channel from before the one with this number.
+    Earlier(u64),
+    /// From then on, to whatever PC that person is at now. By its place in the list.
+    GiveRole {
+        id: u16,
+        role: u8,
     },
 }
 
@@ -307,17 +566,33 @@ pub enum ToClient {
     Bans(Vec<Ban>),
     /// Why one has to leave.
     Dismissed(String),
-    /// Only to those who asked for it.
+    /// The first after `Modern`; this and what follows only after that.
+    House(House),
+    /// More about people who are here.
+    Members(Vec<Member>),
     Said(Said),
     /// Somebody has added a reaction or taken it back. `to` as in `Said`.
     Reacted {
         from: u16,
-        name: String,
+        author: Author,
         to: Option<u16>,
         number: u64,
         emoji: char,
         on: bool,
     },
+    Changed {
+        from: u16,
+        to: Option<u16>,
+        number: u64,
+        change: Change,
+    },
+    /// Everything in this channel is gone, or everything by one author; and who did that.
+    DeletedAll {
+        author: Option<u64>,
+        by: Author,
+    },
+    /// What was asked for has been sent. Whether there is even more.
+    Earlier(bool),
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Bytes {
@@ -338,14 +613,14 @@ pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream, limit:
 pub struct Abilities {
     /// Voices may come in packets of 10 ms, which are twice as many. Since 0.2.2.
     pub short_packets: bool,
-    /// People can write to each other. Since 0.3, unless switched off.
-    pub chat: bool,
+    /// `ToServer::Modern` and what comes after it. Since 0.3.
+    pub modern: bool,
 }
 
 /// How a server lets somebody in: it adds what it can do. Clients read as much of that as
 /// they know, and ignore the rest.
 pub fn encode_welcome(welcome: &ToClient, can: Abilities) -> Bytes {
-    encode(&(welcome, can.short_packets, can.chat))
+    encode(&(welcome, can.short_packets, can.modern))
 }
 
 /// Reads the answer to a greeting, and what the server can do.
@@ -356,7 +631,7 @@ pub async fn receive_answer(stream: &mut quinn::RecvStream) -> Result<Option<(To
 fn decode_answer(body: &[u8]) -> Result<(ToClient, Abilities)> {
     let (answer, more) = postcard::take_from_bytes(body).context("malformed message")?;
     let can = |i: usize| more.get(i) == Some(&1);
-    Ok((answer, Abilities { short_packets: can(0), chat: can(1) }))
+    Ok((answer, Abilities { short_packets: can(0), modern: can(1) }))
 }
 
 /// Reads a client's first message. From another version, only that is certain.
@@ -459,6 +734,28 @@ pub fn tidy_said(text: &str) -> String {
     lines.join("\n").chars().take(MAX_SAID).collect::<String>().trim().to_owned()
 }
 
+/// A name that any system can store, and that shows what kind of file it is.
+pub fn tidy_file_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let seen = tidy(last, usize::MAX);
+    let plain: String = seen.chars().map(|c| if "<>:\"|?*".contains(c) { '_' } else { c }).collect();
+    let plain = plain.trim_end_matches(['.', ' ']).trim_start();
+    if plain.is_empty() {
+        return "file".into();
+    }
+    // Devices, to Windows, whatever comes after the dot.
+    let stem = plain.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered = |s: &str| stem.strip_prefix(s).is_some_and(|n| n.chars().count() == 1);
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str());
+    let plain = if device || numbered("COM") || numbered("LPT") { format!("_{plain}") } else { plain.into() };
+    let length = plain.chars().count();
+    if length <= MAX_FILE_NAME {
+        return plain;
+    }
+    let ending = plain.rfind('.').map(|i| &plain[i..]).filter(|e| e.len() <= 12).unwrap_or_default();
+    plain.chars().take(MAX_FILE_NAME - ending.chars().count()).chain(ending.chars()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,10 +780,10 @@ mod tests {
     #[test]
     fn short_packets_only_where_they_are_welcome() {
         let answer = ToClient::Notice("in".into());
-        let can = |short_packets, chat| Abilities { short_packets, chat };
-        for chat in [true, false] {
-            let new = encode_welcome(&answer, can(true, chat));
-            assert_eq!(decode_answer(&new[4..]).unwrap(), (answer.clone(), can(true, chat)));
+        let can = |short_packets, modern| Abilities { short_packets, modern };
+        for modern in [true, false] {
+            let new = encode_welcome(&answer, can(true, modern));
+            assert_eq!(decode_answer(&new[4..]).unwrap(), (answer.clone(), can(true, modern)));
             assert_eq!(decode::<ToClient>(&new[4..]).unwrap(), answer, "as CRATE 0.2.1 reads it");
         }
         let before = encode(&(&answer, true));
@@ -554,13 +851,15 @@ mod tests {
 
     #[test]
     fn reactions_are_counted_once_for_each() {
+        let who = |n: &str| Author { number: n.bytes().fold(0, |a, b| a * 256 + u64::from(b)), name: n.into() };
         let mut all = Vec::new();
+        let react = |all: &mut Vec<Reaction>, name: &str, emoji, on| react(all, &who(name), emoji, on);
         assert!(react(&mut all, "Ann", '👍', true) && !react(&mut all, "Ann", '👍', true));
         assert!(react(&mut all, "Ann", '😂', true) && react(&mut all, "Bob", '👍', true));
         assert!(!react(&mut all, "Bob", '😂', false) && !react(&mut all, "Bob", '🔥', false));
-        assert_eq!(all[0], Reaction { emoji: '👍', names: vec!["Ann".into(), "Bob".into()] });
+        assert_eq!(all[0], Reaction { emoji: '👍', who: vec![who("Ann"), who("Bob")] });
         assert!(react(&mut all, "Ann", '👍', false) && react(&mut all, "Bob", '👍', false));
-        assert_eq!(all, [Reaction { emoji: '😂', names: vec!["Ann".into()] }]);
+        assert_eq!(all, [Reaction { emoji: '😂', who: vec![who("Ann")] }]);
         for not in ['a', 'Ω', '1', ' ', '\u{202e}', '\u{2800}', '\u{1f1e6}', '🅰', '🏿', '\u{1d400}'] {
             assert!(!react(&mut all, "Ann", not, true), "{not:?}");
         }
@@ -570,5 +869,104 @@ mod tests {
         assert_eq!((added, all.len()), (MAX_EMOJI, MAX_EMOJI));
         let added = (0..200).filter(|n| react(&mut all, &format!("N{n}"), '😂', true)).count();
         assert_eq!(added, MAX_REACTIONS - 21);
+    }
+
+    #[test]
+    fn pictures_are_recognised() {
+        let png = |w: u32, h: u32| {
+            let start = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            [start, w.to_be_bytes().to_vec(), h.to_be_bytes().to_vec()].concat()
+        };
+        assert_eq!(picture(&png(70_000, 7)), Some(("image/png", 70_000, 7)));
+        assert_eq!(picture(&png(50_000, 50_000)), None, "takes gigabytes to show");
+        assert_eq!(picture(&png(0, 5)), None);
+        assert_eq!(picture(b"GIF89a\x02\x01\x03\0"), Some(("image/gif", 258, 3)));
+        let jpeg = b"\xff\xd8\xff\xe0\0\x04ab\xff\xff\xc2\0\x0b\x08\x01\x02\0\x05";
+        assert_eq!(picture(jpeg), Some(("image/jpeg", 5, 258)));
+        let webp = |kind: &[u8], rest: &[u8]| [b"RIFF\0\0\0\0WEBP", kind, b"\0\0\0\0", rest].concat();
+        assert_eq!(picture(&webp(b"VP8X", b"\0\0\0\0\x09\0\0\x04\0\0")), Some(("image/webp", 10, 5)));
+        assert_eq!(picture(&webp(b"VP8 ", b"\0\0\0\x9d\x01\x2a\x0a\0\x05\0")), Some(("image/webp", 10, 5)));
+        assert_eq!(picture(&webp(b"VP8L", b"\x2f\x09\0\x01\0")), Some(("image/webp", 10, 5)));
+        assert_eq!(picture(&webp(b"ALPH", b"")), None);
+        for not in [&b""[..], b"MZ", b"<svg>", b"\xff\xd8\xffx", b"\xff\xd8\xff\xe0\0\0", b"GIF89a"] {
+            assert_eq!(picture(not), None);
+        }
+        // Cut off anywhere.
+        (0..jpeg.len() - 2).for_each(|n| assert_eq!(picture(&jpeg[..n]), None));
+    }
+
+    #[test]
+    fn links_are_found() {
+        let text = "See https://a.example/b.png, (http://c.example/d?e=f). https:// ftp://x \nhttps://g.example";
+        let found: Vec<_> = links(text).collect();
+        assert_eq!(found, ["https://a.example/b.png", "http://c.example/d?e=f", "https://g.example"]);
+    }
+
+    #[test]
+    fn names_of_files_are_harmless() {
+        for (name, expected) in [
+            ("photo.png", "photo.png"),
+            ("../../etc/passwd", "passwd"),
+            (r"C:\Windows\x.dll", "x.dll"),
+            ("a<b>:\"|?*.txt", "a_b______.txt"),
+            ("CON", "_CON"),
+            ("com1.txt", "_com1.txt"),
+            ("trailing. . ", "trailing"),
+            ("invoice\u{202e}gpj.exe", "invoicegpj.exe"),
+            ("..", "file"),
+            ("", "file"),
+        ] {
+            assert_eq!(tidy_file_name(name), expected);
+        }
+        let long = tidy_file_name(&format!("{}.jpeg", "ä".repeat(500)));
+        assert!(long.chars().count() == MAX_FILE_NAME && long.ends_with("ä.jpeg"));
+        assert!(tidy_file_name(&"x.".repeat(500)).chars().count() <= MAX_FILE_NAME);
+    }
+
+    #[test]
+    fn nothing_is_left_of_a_deleted_message() {
+        let ann = Author { number: 1, name: "Ann".into() };
+        let mut said = Said {
+            number: 1,
+            author: ann.clone(),
+            role: String::new(),
+            to: None,
+            at: 0,
+            old: false,
+            text: "a".into(),
+            files: Vec::new(),
+            reactions: vec![Reaction { emoji: '👍', who: vec![ann.clone()] }],
+            edited: false,
+            deleted: None,
+        };
+        said.apply(Change::Text("b".into()));
+        assert!(said.text == "b" && said.edited);
+        said.apply(Change::Preview(File { id: 1, name: "x".into(), size: 1, picture: None, link: None }));
+        let link = Some("https://a.example/b.png".to_owned());
+        said.apply(Change::Preview(File { id: 2, name: "b".into(), size: 1, picture: None, link: link.clone() }));
+        said.apply(Change::Text("Look: https://a.example/b.png".into()));
+        assert_eq!(said.files.len(), 2);
+        said.apply(Change::Text("Do not look: https://a.example/b.png2".into()));
+        assert_eq!(said.files.len(), 1, "what is not linked to any more is not shown either");
+        said.apply(Change::Deleted(ann.clone()));
+        said.apply(Change::Text("c".into()));
+        assert!(said.text.is_empty() && said.files.is_empty() && said.reactions.is_empty());
+        assert_eq!(said.deleted, Some(ann));
+    }
+
+    #[test]
+    fn a_file_gives_way_to_voices() {
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut window = Window { now: 32_000.0, best: ms(40), found: false, judged: start };
+        (0..1000).for_each(|i| _ = window.judge(ms(45), start + ms(i)));
+        assert_eq!(window.now, SEND_WINDOW as f64);
+        assert_eq!((0..100).filter(|i| window.judge(ms(120), start + ms(1100 + i))).count(), 1);
+        assert!(window.now > SEND_WINDOW as f64 * 0.6, "once in the time there and back");
+        (0..100).for_each(|i| _ = window.judge(ms(120), start + ms(1300 + 120 * i)));
+        assert_eq!(window.now, Window::SMALLEST);
+        // From then on in small steps.
+        window.judge(ms(40), start + ms(20_000));
+        assert!(window.now > Window::SMALLEST && window.now <= Window::SMALLEST * 1.2);
     }
 }
