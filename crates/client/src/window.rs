@@ -57,6 +57,12 @@ enum Action {
     /// All of it has been seen.
     Read(Option<String>),
     OpenLink(String),
+    React {
+        to: Option<String>,
+        number: u64,
+        emoji: char,
+        on: bool,
+    },
     /// Whether a text is being written.
     Typing(bool),
     LiftBan(u32),
@@ -152,6 +158,8 @@ struct Chat {
     talks: Vec<Talk>,
     /// Of the one that is open.
     lines: Vec<Line>,
+    /// Our name there, to find our own reactions by.
+    me: String,
 }
 
 #[derive(Serialize)]
@@ -518,6 +526,7 @@ impl Stage for App {
             Action::Dismiss { id, ban, reason } => self.state.lock().dismiss(id, ban, reason),
             Action::LogIn(password) => self.state.lock().become_admin(password),
             Action::Say { to, text } => self.state.lock().say(to.as_deref(), text),
+            Action::React { to, number, emoji, on } => self.state.lock().react(to.as_deref(), number, emoji, on),
             Action::OpenChat(who) => {
                 if let Some(name) = &who {
                     self.state.lock().chat.start(name);
@@ -654,7 +663,11 @@ fn chat(s: &State, o: &Online, open: Option<&str>) -> Chat {
         open: open == Some(name),
     });
     let shown = open.map_or(&s.chat.channel, |name| &s.chat.people[name]);
-    Chat { talks: std::iter::once(first).chain(others).collect(), lines: shown.lines.iter().cloned().collect() }
+    Chat {
+        talks: std::iter::once(first).chain(others).collect(),
+        lines: shown.lines.iter().cloned().collect(),
+        me: o.users.get(&o.id).map_or(String::new(), |u| u.name.clone()),
+    }
 }
 
 fn line(q: &Quality) -> Signal {

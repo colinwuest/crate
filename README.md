@@ -31,7 +31,7 @@ written in Rust. The Arma mod stays exactly as it is.
   noise is removed; so is echo, for those with speakers instead of a headset.
 - **Shows how the connection is doing:** ping and packet loss, and signal bars next to
   every name.
-- **Text chat** for each channel and between two people. The server can turn it off.
+- **Text chat** with reactions, for each channel and between two people. The server can turn it off.
 - **Reconnects by itself** and returns you to your channel.
 - **For those who run a server:** kick and ban, channels inside channels with symbols of
   their own, and limits on sound quality and voice activation.

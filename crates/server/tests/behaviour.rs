@@ -714,3 +714,80 @@ async fn the_chat_can_be_switched_off() {
     write(&mut ann, Some(bob.id), "hello?").await;
     assert_eq!((read(&mut ann).await.len(), read(&mut bob).await.len()), (0, 0));
 }
+
+/// Of each reaction that arrives: who, which, and whether it is a new one.
+async fn reacted(who: &mut Dummy) -> Vec<(String, char, bool)> {
+    let mut all = Vec::new();
+    while let Some(m) = who.hear().await.unwrap() {
+        if let ToClient::Reacted { name, emoji, on, .. } = m {
+            all.push((name, emoji, on));
+        }
+    }
+    all
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn people_react_to_messages() {
+    let server = start(Config { admin_password: "boss".into(), ..config() });
+    let (mut ann, mut bob, mut cat) =
+        (reader(server, "Ann").await, reader(server, "Bob").await, reader(server, "Cat").await);
+    let mut old = join(server, "Old").await;
+    cat.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
+    assert_eq!(moved(&mut ann, cat.id).await, 1);
+    let said = |m: &ToClient| if let ToClient::Said(s) = m { Some(s.clone()) } else { None };
+    let react = |to, number, emoji, on| ToServer::React { to, number, emoji, on };
+    write(&mut ann, None, "Nobody ever receives it").await;
+    let joke = bob.wait(said).await.unwrap();
+    write(&mut ann, None, "Over").await;
+    let number = bob.wait(said).await.unwrap().number;
+    assert!(number > joke.number);
+
+    // Twice is once, and what is no picture is nothing. Nor from elsewhere, or to nothing.
+    for (emoji, on) in [('😂', true), ('😂', true), ('x', true), ('👍', false), ('👍', true), ('👍', false)] {
+        bob.say(&react(None, joke.number, emoji, on)).await.unwrap();
+    }
+    bob.say(&react(None, 5, '👍', true)).await.unwrap();
+    bob.say(&react(Some(bob.id), joke.number, '👍', true)).await.unwrap();
+    old.say(&react(None, joke.number, '👍', true)).await.unwrap();
+    cat.say(&react(None, joke.number, '👍', true)).await.unwrap();
+    let bobs = |emoji, on| ("Bob".to_owned(), emoji, on);
+    let expected = [bobs('😂', true), bobs('👍', true), bobs('👍', false)];
+    assert_eq!(reacted(&mut ann).await, expected);
+    assert_eq!(reacted(&mut bob).await, expected);
+    assert_eq!((reacted(&mut cat).await.len(), reacted(&mut old).await.len()), (0, 0));
+
+    // Who comes later sees them, too.
+    ann.say(&react(None, joke.number, '😂', true)).await.unwrap();
+    assert_eq!(reacted(&mut bob).await.len(), 1);
+    let mut dan = reader(server, "Dan").await;
+    let laughing = Reaction { emoji: '😂', names: vec!["Bob".into(), "Ann".into()] };
+    assert_eq!(dan.wait(said).await.unwrap().reactions, [laughing]);
+
+    // Between two, wherever they are.
+    reacted(&mut ann).await;
+    write(&mut ann, Some(cat.id), "psst").await;
+    let secret = cat.wait(said).await.unwrap().number;
+    cat.say(&react(Some(ann.id), secret, '🤫', true)).await.unwrap();
+    let whom = |m: &ToClient| if let ToClient::Reacted { to, number, .. } = m { Some((*to, *number)) } else { None };
+    assert_eq!(ann.wait(whom).await.unwrap(), (Some(ann.id), secret));
+    assert_eq!(cat.wait(whom).await.unwrap(), (Some(ann.id), secret));
+    assert_eq!(reacted(&mut bob).await, []);
+    cat.say(&react(Some(old.id), secret, '🤫', true)).await.unwrap();
+    cat.say(&react(Some(999), secret, '🤫', true)).await.unwrap();
+    assert_eq!((reacted(&mut cat).await.len(), reacted(&mut old).await.len()), (0, 0));
+
+    // Those of somebody who had to leave go with them.
+    dan.say(&ToServer::Admin("boss".into())).await.unwrap();
+    dan.say(&ToServer::Order(Order::Kick { id: bob.id, reason: String::new() })).await.unwrap();
+    dismissed(&mut bob).await;
+    let left = reader(server, "Eve").await.wait(said).await.unwrap().reactions;
+    assert_eq!(left, [Reaction { emoji: '😂', names: vec!["Ann".into()] }]);
+
+    // And nobody makes everyone's lists flicker.
+    for n in 0..60 {
+        dan.say(&react(None, joke.number, '🔥', n % 2 == 0)).await.unwrap();
+    }
+    assert!(told(&mut dan).await.contains("Too many reactions"));
+    let got = reacted(&mut ann).await.len();
+    assert!((8..16).contains(&got), "{got}");
+}

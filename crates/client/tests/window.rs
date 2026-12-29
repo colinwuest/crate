@@ -1312,6 +1312,8 @@ fn people_write_to_each_other() {
     ann.until("the chat", |c| c.chat_beside);
     ann.sees("Anybody there?");
     ann.click("Hide chat");
+    // Moves the buttons.
+    ann.misses("Message to Lobby");
     ann.click("Settings");
     soon("settings beside the channels", || {
         (count(".both .channels") == 1 && count(".both .settings") == 1).then_some(())
@@ -1322,7 +1324,16 @@ fn people_write_to_each_other() {
     ann.misses("Close settings");
 
     // Somebody who has gone cannot be written to; what they wrote stays, with its day.
-    let old = Said { from: bob.id, name: "Bob".into(), to: Some(id), at: 86_400, old: false, text: "long ago".into() };
+    let old = Said {
+        number: 1,
+        reactions: Vec::new(),
+        from: bob.id,
+        name: "Bob".into(),
+        to: Some(id),
+        at: 86_400,
+        old: false,
+        text: "long ago".into(),
+    };
     ann.state.lock().chat.add(old, id, None);
     ann.sees("long ago");
     assert!(ann.page.ask("document.querySelector('time').textContent").as_str().unwrap().contains(['1', '2']));
@@ -1403,4 +1414,95 @@ fn lines_lead_to_the_channels_inside() {
         "Staff",
     ];
     assert_eq!(lines, json!(expected));
+}
+
+#[test]
+fn people_react_to_messages() {
+    let runtime = Runtime::new().unwrap();
+    let (server, _stop) = serve(&runtime);
+    let mut bob = join(&runtime, server, "Bob");
+    let tell = |who: &mut Dummy, what: ToServer| runtime.block_on(who.say(&what)).unwrap();
+    let number = |who: &mut Dummy, text: &str| {
+        let said = who.wait(|m| match m {
+            ToClient::Said(s) if s.text == text => Some(s.number),
+            _ => None,
+        });
+        runtime.block_on(said).unwrap()
+    };
+    let reacted = |who: &mut Dummy| {
+        let reacted = who.wait(|m| match m {
+            ToClient::Reacted { name, to, number, emoji, on, .. } => Some((name.clone(), *to, *number, *emoji, *on)),
+            _ => None,
+        });
+        runtime.block_on(reacted).unwrap()
+    };
+    tell(&mut bob, ToServer::ReadsChat);
+    tell(&mut bob, ToServer::Say { to: None, text: "Radio joke".into() });
+    let joke = number(&mut bob, "Radio joke");
+    let ann = Robot::new(Config {
+        name: "Ann".into(),
+        server: server.to_string(),
+        password: "sesame".into(),
+        ..Config::default()
+    });
+    ann.click("Connect");
+    ann.click("Chat");
+    ann.sees("Radio joke");
+
+    ann.click("React");
+    ann.sees("Reactions");
+    ann.click("😂");
+    ann.misses("Reactions");
+    assert_eq!(reacted(&mut bob), ("Ann".into(), None, joke, '😂', true));
+    ann.sees("😂 1");
+    tell(&mut bob, ToServer::React { to: None, number: joke, emoji: '😂', on: true });
+    ann.sees("😂 2");
+    ann.hover("😂 2");
+    ann.sees("you, Bob");
+    // A click takes it back, or joins in.
+    ann.click("😂 2");
+    ann.sees("😂 1");
+    ann.hover("😂 1");
+    ann.misses("you, Bob");
+    ann.click("😂 1");
+    ann.sees("😂 2");
+    ann.click("😂 2");
+    ann.sees("😂 1");
+    tell(&mut bob, ToServer::React { to: None, number: joke, emoji: '😂', on: false });
+    ann.misses("😂 1");
+
+    // Everything that closes the choice.
+    for close in [
+        &(|| ann.escape()) as &dyn Fn(),
+        &|| ann.click("Radio joke"),
+        &|| _ = ann.page.ask("dispatchEvent(new Event('blur'))"),
+        &|| ann.state.lock().join(1, String::new()),
+    ] {
+        ann.click("React");
+        ann.sees("Reactions");
+        close();
+        ann.misses("Reactions");
+    }
+
+    // In private.
+    let id = ann.state.lock().online().unwrap().id;
+    tell(&mut bob, ToServer::Say { to: Some(id), text: "psst".into() });
+    let secret = number(&mut bob, "psst");
+    ann.click("Bob (1 new)");
+    ann.sees("psst");
+    ann.click("React");
+    ann.click("👀");
+    let ours = soon("a reaction", || Some(reacted(&mut bob)).filter(|r| r.3 == '👀'));
+    assert_eq!(ours, ("Ann".into(), Some(bob.id), secret, '👀', true));
+    ann.sees("👀 1");
+    tell(&mut bob, ToServer::React { to: Some(id), number: secret, emoji: '🔥', on: true });
+    ann.sees("🔥 1");
+    // All that can be chosen are taken by the server.
+    let all = ann.page.ask("document.querySelector('.react').click(), [...document.querySelectorAll('.emojis button')].map((b) => b.textContent)");
+    let all: Vec<String> = serde_json::from_value(all).unwrap();
+    assert!(
+        all.len() == 40
+            && all.iter().all(|e| e.chars().count() == 1 && acre_proto::is_emoji(e.chars().next().unwrap())),
+        "{all:?}"
+    );
 }

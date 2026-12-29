@@ -50,6 +50,20 @@ const WRITTEN: [(u64, &str, &str); 8] = [
     (20, "Alvarez", "Mods: https://example.org/modlist.html. No jokes in there, I checked."),
 ];
 
+/// By whom, to the message that starts like this, and with what.
+const REACTIONS: [(&str, &str, char); 10] = [
+    ("Silva", "I know a great", '😂'),
+    ("Alvarez", "I know a great", '😂'),
+    ("Harris", "I know a great", '😂'),
+    ("Eriksson", "I know a great", '🙄'),
+    ("Bennett", "I know a great", '📻'),
+    ("Alvarez", "Okafor is", '🤣'),
+    ("Dubois", "Okafor is", '🤣'),
+    ("Tanaka", "Okafor is", '🤣'),
+    ("Bennett", "Okafor is", '🚑'),
+    ("Silva", "Worth it", '🧡'),
+];
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let screen = arguments.first().map_or("main", String::as_str).to_owned();
@@ -124,6 +138,14 @@ fn main() {
                         dummy.say(&ToServer::Say { to: None, text: text.into() }).await.unwrap();
                     }
                 }
+                for (_, start, emoji) in REACTIONS.iter().filter(|r| r.0 == name) {
+                    let number = |m: &acre_proto::ToClient| match m {
+                        acre_proto::ToClient::Said(s) if s.text.starts_with(start) => Some(s.number),
+                        _ => None,
+                    };
+                    let number = dummy.wait(number).await.unwrap();
+                    dummy.say(&ToServer::React { to: None, number, emoji: *emoji, on: true }).await.unwrap();
+                }
                 let mut encoder = Encoder::new().unwrap();
                 for sequence in (0..=u16::MAX).cycle() {
                     if talking {
@@ -165,7 +187,18 @@ fn main() {
     drop(guard);
     let ears = state.clone();
     std::thread::spawn(move || loop {
-        ears.lock().render(&mut [0; 960], 2);
+        let mut s = ears.lock();
+        s.render(&mut [0; 960], 2);
+        // Our own reaction, as soon as there is something to react to.
+        for (_, start, emoji) in REACTIONS.iter().filter(|r| r.0 == "Harris") {
+            let line = s.chat.channel.lines.iter().find(|l| l.text.starts_with(start));
+            let number = line
+                .filter(|l| l.reactions.len() > 2 && !l.reactions.iter().any(|r| r.names.contains(&"Harris".into())));
+            if let Some(number) = number.map(|l| l.number) {
+                s.react(None, number, *emoji, true);
+            }
+        }
+        drop(s);
         std::thread::sleep(Duration::from_millis(10));
     });
 

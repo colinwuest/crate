@@ -84,7 +84,7 @@ modified client could get around the latter.
 Channels can be inside others, as deep as you like. This only arranges the list: people
 hear those in the same channel, not those in the channels around or inside it.
 
-Symbols are drawn in one colour. Most emoji work, as do letters and signs such as ★ or ✚.
+Most emoji work as symbols, as do letters and signs such as ★ or ✚.
 Flags do not, as they consist of two characters.
 
 ## Administrators
@@ -202,7 +202,8 @@ yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
   `max_users` seats (if everybody comes through one address, such as a relay, double
   `max_users`). With a crowd at the door, those who have waited longest have to leave. Whoever is in and
   sends far too much is disconnected, and excess voice is dropped. A person can write eight
-  messages at once, then one every two seconds.
+  messages at once, then one every two seconds, and
+  react ten times at once, then once a second.
 - **Pretending to be someone else:** the server says who sent what, so nobody can speak or
   act as another. Invisible characters are removed from names. Names are not accounts,
   though: anyone with the password can call themselves anything that is not taken.

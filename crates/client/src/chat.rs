@@ -1,6 +1,6 @@
 //! What people have written: in the channel one is in, and to each other.
 
-use acre_proto::{tidy_name, tidy_said, Said};
+use acre_proto::{react, tidy_name, tidy_said, Reaction, Said};
 use std::collections::{BTreeMap, VecDeque};
 
 /// So many messages are kept of each conversation, and so many conversations.
@@ -9,13 +9,14 @@ const PEOPLE: usize = 50;
 
 #[derive(serde::Serialize, Clone, PartialEq, Debug)]
 pub struct Line {
-    /// Counts up, to tell them apart.
+    /// The server's, to tell them apart.
     pub number: u64,
     pub name: String,
     pub mine: bool,
     /// Seconds since 1970.
     pub at: u64,
     pub text: String,
+    pub reactions: Vec<Reaction>,
 }
 
 #[derive(Default)]
@@ -32,7 +33,6 @@ pub struct Chat {
     pub people: BTreeMap<String, Conversation>,
     /// How many private messages have come from others.
     pub calls: u64,
-    count: u64,
 }
 
 impl Chat {
@@ -60,16 +60,28 @@ impl Chat {
         if let Some(other) = &other {
             self.start(other);
         }
-        self.count += 1;
-        let number = self.count;
+        let mut reactions = Vec::new();
+        for r in &said.reactions {
+            r.names.iter().for_each(|n| _ = react(&mut reactions, &tidy_name(n), r.emoji, true));
+        }
         let Some(talk) = self.with(other.as_deref()) else { return };
         if talk.lines.len() == LINES {
             talk.lines.pop_front();
         }
-        talk.lines.push_back(Line { number, name, mine, at: said.at, text });
+        // One number for two would confuse the window.
+        talk.lines.retain(|l| l.number != said.number);
+        talk.lines.push_back(Line { number: said.number, name, mine, at: said.at, text, reactions });
         if !mine && !said.old {
             talk.unread += 1;
             self.calls += u64::from(private);
+        }
+    }
+
+    /// `with`: the other one, if it is about a private message.
+    pub fn react(&mut self, with: Option<&str>, number: u64, name: &str, emoji: char, on: bool) {
+        let line = self.with(with).and_then(|t| t.lines.iter_mut().find(|l| l.number == number));
+        if let Some(line) = line {
+            react(&mut line.reactions, &tidy_name(name), emoji, on);
         }
     }
 }
@@ -77,9 +89,36 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn said(from: u16, to: Option<u16>, old: bool) -> Said {
-        Said { from, name: format!("N{from}"), to, at: 5, old, text: "x\u{202e}".into() }
+        static NUMBER: AtomicU64 = AtomicU64::new(1);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let laughing = Reaction { emoji: '😂', names: vec!["N7\u{202e}".into()] };
+        let spelling = Reaction { emoji: 'x', names: vec!["N7".into()] };
+        let reactions = vec![laughing, spelling];
+        Said { number, from, name: format!("N{from}"), to, at: 5, old, text: "x\u{202e}".into(), reactions }
+    }
+
+    #[test]
+    fn reactions_find_their_message() {
+        let mut c = Chat::default();
+        c.add(said(2, None, false), 1, None);
+        c.add(said(2, Some(1), false), 1, None);
+        let numbers = [c.channel.lines[0].number, c.people["N2"].lines[0].number];
+        c.react(None, numbers[0], "N1", '😂', true);
+        c.react(None, numbers[1], "N1", '👍', true);
+        c.react(Some("N3"), numbers[1], "N1", '👍', true);
+        let laughing = |names: &[&str]| Reaction { emoji: '😂', names: names.iter().map(|n| (*n).into()).collect() };
+        assert_eq!(c.channel.lines[0].reactions, [laughing(&["N7", "N1"])]);
+        assert_eq!(c.people["N2"].lines[0].reactions, [laughing(&["N7"])]);
+        c.react(Some("N2"), numbers[1], "N7", '😂', false);
+        assert!(c.people["N2"].lines[0].reactions.is_empty());
+        // The same one again takes the place of the first.
+        let mut again = said(2, None, false);
+        again.number = numbers[0];
+        c.add(again, 1, None);
+        assert_eq!(c.channel.lines.len(), 1);
     }
 
     #[test]

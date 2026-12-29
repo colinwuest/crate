@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
@@ -182,10 +183,23 @@ struct Peer {
     /// Whether they know what a written message is, and how many more they may send.
     reads_chat: bool,
     writing: Allowance,
+    reacting: Allowance,
 }
 
-/// What was written in one channel lately, and by whom. It is never put on disk.
-type Talk = VecDeque<(u16, Bytes)>;
+/// A message for those who come later, and how it is sent.
+struct Kept {
+    said: Said,
+    message: Bytes,
+}
+
+impl Kept {
+    fn new(said: Said) -> Self {
+        Self { message: encode(&ToClient::Said(said.clone())), said }
+    }
+}
+
+/// What was written in one channel lately. It is never put on disk.
+type Talk = VecDeque<Kept>;
 /// So many messages are kept for those who come later.
 const TALK: usize = 50;
 
@@ -200,6 +214,8 @@ struct Shared {
     gone: Mutex<VecDeque<(User, Vec<MachineId>)>>,
     /// By channel.
     talk: Mutex<HashMap<u16, Talk>>,
+    /// Of the last message.
+    number: AtomicU64,
 }
 
 impl Shared {
@@ -236,7 +252,18 @@ impl Shared {
         let Some(peer) = peers.remove(&id) else { return };
         if let Some(why) = why {
             // Nobody who comes later has to read what they wrote.
-            self.talk.lock().values_mut().for_each(|t| t.retain(|(from, _)| *from != id));
+            for talk in self.talk.lock().values_mut() {
+                talk.retain(|k| k.said.from != id);
+                for kept in talk {
+                    let reactions = &mut kept.said.reactions;
+                    let theirs = reactions.iter().filter(|r| r.names.contains(&peer.user.name)).map(|r| r.emoji);
+                    let theirs: Vec<_> = theirs.collect();
+                    if !theirs.is_empty() {
+                        theirs.iter().for_each(|e| _ = react(reactions, &peer.user.name, *e, false));
+                        *kept = Kept::new(kept.said.clone());
+                    }
+                }
+            }
             Self::tell(&peer, &encode(&ToClient::Dismissed(why)));
             tokio::spawn(async move {
                 // They hang up when they have read it.
@@ -254,7 +281,7 @@ impl Shared {
     fn catch_up(&self, peer: &Peer) {
         if peer.reads_chat {
             let talk = self.talk.lock();
-            talk.get(&peer.user.channel).into_iter().flatten().for_each(|(_, m)| Self::tell(peer, m));
+            talk.get(&peer.user.channel).into_iter().flatten().for_each(|k| Self::tell(peer, &k.message));
         }
     }
 
@@ -266,7 +293,10 @@ impl Shared {
             return Self::tell(me, &notice("Not sent: too many messages at once."));
         }
         let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let said = |old| Said { from: id, name: me.user.name.clone(), to, at, old, text: text.clone() };
+        let number = self.number.fetch_add(1, Ordering::Relaxed) + 1;
+        let name = me.user.name.clone();
+        let said =
+            |old| Said { number, from: id, name: name.clone(), to, at, old, text: text.clone(), reactions: Vec::new() };
         let message = encode(&ToClient::Said(said(false)));
         let channel = me.user.channel;
         let Some(to) = to else {
@@ -275,7 +305,7 @@ impl Shared {
             if talk.len() == TALK {
                 talk.pop_front();
             }
-            talk.push_back((id, encode(&ToClient::Said(said(true)))));
+            talk.push_back(Kept::new(said(true)));
             let there = |p: &&Peer| p.reads_chat && p.user.channel == channel;
             return peers.values().filter(there).for_each(|p| Self::tell(p, &message));
         };
@@ -284,6 +314,31 @@ impl Shared {
             Some(p) if p.reads_chat => [p, me].into_iter().for_each(|p| Self::tell(p, &message)),
             Some(_) => Self::tell(me, &notice("Not sent: their CRATE is too old for messages.")),
             None => Self::tell(me, &notice("Not sent: they have left.")),
+        }
+    }
+
+    /// Those between two people are not kept, so only they know whether the message exists.
+    fn react(&self, peers: &mut BTreeMap<u16, Peer>, id: u16, (to, number, emoji, on): (Option<u16>, u64, char, bool)) {
+        let Some(me) = peers.get_mut(&id).filter(|p| p.reads_chat && is_emoji(emoji)) else { return };
+        if !me.reacting.take(1.0) {
+            return Self::tell(me, &encode(&ToClient::Notice("Too many reactions at once.".into())));
+        }
+        let (name, channel) = (me.user.name.clone(), me.user.channel);
+        let message = encode(&ToClient::Reacted { from: id, name: name.clone(), to, number, emoji, on });
+        if let Some(to) = to.filter(|to| *to != id) {
+            if let Some(p) = peers.get(&to).filter(|p| p.reads_chat) {
+                [p, &peers[&id]].into_iter().for_each(|p| Self::tell(p, &message));
+            }
+            return;
+        }
+        let mut talk = self.talk.lock();
+        let Some(kept) = talk.get_mut(&channel).and_then(|t| t.iter_mut().find(|k| k.said.number == number)) else {
+            return;
+        };
+        if to.is_none() && react(&mut kept.said.reactions, &name, emoji, on) {
+            *kept = Kept::new(kept.said.clone());
+            let there = |p: &&Peer| p.reads_chat && p.user.channel == channel;
+            peers.values().filter(there).for_each(|p| Self::tell(p, &message));
         }
     }
 
@@ -352,6 +407,10 @@ impl Server {
                 bans: Default::default(),
                 gone: Default::default(),
                 talk: Default::default(),
+                // Not the same again after a restart, as clients may still have the old ones.
+                number: AtomicU64::new(
+                    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() << 20,
+                ),
             }),
         })
     }
@@ -769,6 +828,7 @@ fn admit(
         connection: connection.clone(),
         reads_chat: false,
         writing: Allowance::new(0.5, 8.0),
+        reacting: Allowance::new(1.0, 10.0),
     };
     Shared::everyone(peers, &ToClient::Joined(user.clone()));
     let welcome = ToClient::Welcome {
@@ -927,6 +987,7 @@ fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Resul
             }
         }
         ToServer::Say { to, text } => shared.pass_on(peers, id, to, &text),
+        ToServer::React { to, number, emoji, on } => shared.react(peers, id, (to, number, emoji, on)),
         ToServer::Order(order) => {
             drop(guard);
             administer(shared, id, order);

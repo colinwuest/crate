@@ -53,7 +53,9 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
 - **Chat:** the speech bubble at the bottom opens it, with a number if there is something new. In a
   window made wide enough it is beside the channels. The arrows at its top right hide it. The first tab is the channel
   you are in. To write to one person, double-click the name, or right-click it and choose
-  *Message*. Enter sends, Shift+Enter starts a new line. Some servers have no chat.
+  *Message*. Enter sends, Shift+Enter starts a new line.
+  To react to a message, point at it and click the smiley on its right. Clicking a reaction adds or
+  takes back yours; pointing at it shows whose they are. Some servers have no chat.
 - **Icons:** a gamepad for people in the game, a crossed-out microphone or speaker for those
   who muted themselves, a yellow speaker for those you silenced, a shield for administrators. Point at
   any icon to see what it means.

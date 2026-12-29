@@ -26,6 +26,9 @@ pub const MAX_PLUGIN_TEXT: usize = 1024;
 /// Characters and lines in one written message.
 pub const MAX_SAID: usize = 500;
 pub const MAX_LINES: usize = 20;
+/// Different reactions to one message, and all of them together.
+pub const MAX_EMOJI: usize = 20;
+pub const MAX_REACTIONS: usize = 100;
 /// The one refusal worth waiting out.
 pub const FULL: &str = "The server is full.";
 /// Largest Opus payload accepted in one voice packet.
@@ -160,6 +163,8 @@ pub struct Rules {
 /// What somebody wrote.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct Said {
+    /// By which it can be told apart from all others.
+    pub number: u64,
     pub from: u16,
     /// Of the one who wrote it, who may have left since.
     pub name: String,
@@ -170,6 +175,47 @@ pub struct Said {
     /// From before one came here.
     pub old: bool,
     pub text: String,
+    /// In the order in which they first appeared.
+    pub reactions: Vec<Reaction>,
+}
+
+/// One kind of reaction to a message, and who has it.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Reaction {
+    pub emoji: char,
+    pub names: Vec<String>,
+}
+
+/// Adds somebody's reaction, or takes it back. Says whether that changed anything.
+pub fn react(reactions: &mut Vec<Reaction>, name: &str, emoji: char, on: bool) -> bool {
+    let place = reactions.iter().position(|r| r.emoji == emoji);
+    let had = place.and_then(|i| reactions[i].names.iter().position(|n| n == name));
+    match (place, had) {
+        (Some(i), Some(n)) if !on => {
+            reactions[i].names.remove(n);
+            if reactions[i].names.is_empty() {
+                reactions.remove(i);
+            }
+        }
+        (_, None) if on && is_emoji(emoji) => {
+            if reactions.iter().map(|r| r.names.len()).sum::<usize>() >= MAX_REACTIONS {
+                return false;
+            }
+            match place {
+                Some(i) => reactions[i].names.push(name.to_owned()),
+                None if reactions.len() < MAX_EMOJI => reactions.push(Reaction { emoji, names: vec![name.to_owned()] }),
+                None => return false,
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Whether it is a picture, and not a letter to spell something with.
+pub fn is_emoji(c: char) -> bool {
+    matches!(c as u32, 0x231a..=0x23ff | 0x25a0..=0x27bf | 0x2b00..=0x2bff | 0x1f300..=0x1f64f | 0x1f680..=0x1f6ff | 0x1f7e0..=0x1f7eb | 0x1f900..=0x1faff)
+        && !matches!(c as u32, 0x1f3fb..=0x1f3ff)
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -202,6 +248,13 @@ pub enum ToServer {
     Say {
         to: Option<u16>,
         text: String,
+    },
+    /// To a message in the channel one is in, or in the conversation with one person.
+    React {
+        to: Option<u16>,
+        number: u64,
+        emoji: char,
+        on: bool,
     },
 }
 
@@ -256,6 +309,15 @@ pub enum ToClient {
     Dismissed(String),
     /// Only to those who asked for it.
     Said(Said),
+    /// Somebody has added a reaction or taken it back. `to` as in `Said`.
+    Reacted {
+        from: u16,
+        name: String,
+        to: Option<u16>,
+        number: u64,
+        emoji: char,
+        on: bool,
+    },
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Bytes {
@@ -488,5 +550,25 @@ mod tests {
         assert_eq!(Voice::relay(1, &[0; 2]), None);
         assert_eq!(Voice::relay(1, &[0; 4 + MAX_OPUS]), None);
         assert_eq!(Voice::from_server(Bytes::from_static(&[1, 2, 3, 4])), None);
+    }
+
+    #[test]
+    fn reactions_are_counted_once_for_each() {
+        let mut all = Vec::new();
+        assert!(react(&mut all, "Ann", '👍', true) && !react(&mut all, "Ann", '👍', true));
+        assert!(react(&mut all, "Ann", '😂', true) && react(&mut all, "Bob", '👍', true));
+        assert!(!react(&mut all, "Bob", '😂', false) && !react(&mut all, "Bob", '🔥', false));
+        assert_eq!(all[0], Reaction { emoji: '👍', names: vec!["Ann".into(), "Bob".into()] });
+        assert!(react(&mut all, "Ann", '👍', false) && react(&mut all, "Bob", '👍', false));
+        assert_eq!(all, [Reaction { emoji: '😂', names: vec!["Ann".into()] }]);
+        for not in ['a', 'Ω', '1', ' ', '\u{202e}', '\u{2800}', '\u{1f1e6}', '🅰', '🏿', '\u{1d400}'] {
+            assert!(!react(&mut all, "Ann", not, true), "{not:?}");
+        }
+        // Only so many kinds, and so many in all.
+        let kinds = (0x1f600..).filter_map(char::from_u32);
+        let added = kinds.take(50).filter(|e| react(&mut all, "Cat", *e, true)).count();
+        assert_eq!((added, all.len()), (MAX_EMOJI, MAX_EMOJI));
+        let added = (0..200).filter(|n| react(&mut all, &format!("N{n}"), '😂', true)).count();
+        assert_eq!(added, MAX_REACTIONS - 21);
     }
 }

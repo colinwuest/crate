@@ -370,11 +370,20 @@ impl State {
 
     /// Writes to the person of that name, or to everyone in the channel.
     pub fn say(&mut self, to: Option<&str>, text: String) {
+        self.write(to, |to| ToServer::Say { to, text });
+    }
+
+    /// Adds a reaction to a message there, or takes it back.
+    pub fn react(&mut self, to: Option<&str>, number: u64, emoji: char, on: bool) {
+        self.write(to, |to| ToServer::React { to, number, emoji, on });
+    }
+
+    fn write(&mut self, to: Option<&str>, message: impl FnOnce(Option<u16>) -> ToServer) {
         let Some(o) = self.online() else { return };
         let id = to.map(|name| o.users.values().find(|u| u.name == name).map(|u| u.id));
         match id {
             Some(None) => self.warn(format!("{} is not here any more.", to.unwrap_or_default())),
-            _ => self.send(ToServer::Say { to: id.flatten(), text }),
+            _ => self.send(message(id.flatten())),
         }
     }
 
@@ -546,6 +555,11 @@ impl State {
             ToClient::Said(said) => {
                 let whom = said.to.and_then(|id| o.users.get(&id)).map(|u| u.name.as_str());
                 self.chat.add(said, me, whom);
+            }
+            ToClient::Reacted { from, name, to, number, emoji, on } => {
+                let whom = to.and_then(|id| o.users.get(&id)).map(|u| u.name.as_str());
+                let with = to.is_some().then(|| if from == me { whom.unwrap_or_default() } else { &name });
+                self.chat.react(with, number, &name, emoji, on);
             }
             ToClient::Welcome { .. } | ToClient::Refused(_) | ToClient::Dismissed(_) => {}
         }

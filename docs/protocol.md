@@ -28,6 +28,7 @@ most 4 KiB to the server and 256 KiB to the client.
 | `Order` | From administrators: kick, ban, lift a ban |
 | `ReadsChat` | That one wants messages. Only to servers that offer a chat |
 | `Say` | A text of up to 500 characters and 20 lines, for the channel or one person |
+| `React` | An emoji of one character, added to the message with a number or taken back |
 
 | Server to client | |
 | --- | --- |
@@ -40,7 +41,8 @@ most 4 KiB to the server and 256 KiB to the client.
 | `Admin` | Somebody has become an administrator |
 | `Bans` | All of them, only for administrators |
 | `Dismissed` | Why one has to leave |
-| `Said` | Who wrote what, when and to whom, and whether it is from before one came. Only after `ReadsChat` |
+| `Said` | Who wrote what, when and to whom, and whether it is from before one came. Only after `ReadsChat`. With a number, and the reactions so far |
+| `Reacted` | Who has added or taken back which reaction, also only after `ReadsChat` |
 
 `Plugin` messages must start with `ext_` and be about the sender's own id, or they are
 dropped.

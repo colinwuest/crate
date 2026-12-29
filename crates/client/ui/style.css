@@ -238,7 +238,18 @@ section h2 { margin: 0 4px 7px; font-size: 13px; color: var(--weak); }
 /* ---- Chat */
 
 .lines { display: flex; flex-direction: column-reverse; outline-offset: -2px; }
-.message { padding: 0 8px 0 4px; }
+.message { position: relative; padding: 1px 8px 1px 4px; border-radius: 7px; }
+.message:is(:hover, :focus-within) { background: var(--raised); }
+.react { position: absolute; right: 6px; top: -11px; opacity: 0; border-color: var(--line); background: var(--card); }
+.message:first-child .react { top: 0; }
+.message:hover .react, .react:is(:focus-visible, .open) { opacity: 1; }
+.reactions { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px 0 4px; }
+.reaction { display: flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 8px 0 5px; border-radius: 12px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.reaction .emoji { font-size: 14px; }
+.reaction.own { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.emojis { display: grid; grid-template-columns: repeat(8, 1fr); }
+.emojis button { min-height: 35px; padding: 0; border-color: transparent; background: none; font: 20px/1 "Segoe UI Emoji"; }
+.emojis button:hover { background: var(--raised); }
 .message:not(.more):not(:first-child) { margin-top: 10px; }
 .by { display: flex; align-items: baseline; gap: 7px; }
 .by strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

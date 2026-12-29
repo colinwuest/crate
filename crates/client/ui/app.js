@@ -22,6 +22,7 @@ let view = null;
 let countries = [];
 let dialog = null; // { kind: "password" | "kick" | "ban", id, name }
 let menu = null; // { id, name, x, y }
+let picker = null; // { number, x, y, above } of a message
 let tip = null; // { text, x, y }
 let part = "audio"; // of the settings
 let chatting = false; // in a window too narrow for both
@@ -308,13 +309,45 @@ const withLinks = (text) =>
   text.split(/(https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]'])/i).map((t, i) =>
     i % 2 ? h("a", { href: t, onclick: (e) => { e.preventDefault(); act({ open_link: t }); } }, t) : t);
 
+/** Each a single character, which is all the server takes. */
+const EMOJI = [..."👍👎😂🤣😄😉😍🥳😎🤔🙄😬😮😢😭😡🥱🤡💀🫡👏🙏💪👀👋🤝🔥🎉💯✅❌❓🧡🍻🍪📻🚑🚁💣🎯"];
+
+function choose(e, m) {
+  const at = e.currentTarget.getBoundingClientRect();
+  picker = { number: m.number, x: at.right, y: at.bottom + 4, above: at.top - 4 };
+  draw();
+}
+
+const WIDTH = 240, HEIGHT = 190;
+function emojiMenu() {
+  const m = view.chat?.lines.find((l) => l.number === picker.number);
+  if (!m || !chatShown()) return (picker = null);
+  const below = picker.y + HEIGHT < innerHeight;
+  return h("div", { key: `picker ${m.number}`, class: "menu emojis", role: "dialog", "aria-label": "Reactions", born: (e) => e.querySelector("button").focus(),
+    style: { left: `${within(picker.x - WIDTH, innerWidth - WIDTH - 8)}px`, top: `${within(below ? picker.y : picker.above - HEIGHT, innerHeight - HEIGHT - 8)}px` } },
+    EMOJI.map((e) => h("button", { key: e, type: "button", "aria-label": e, onclick: () => { picker = null; react(m, e, true); draw(); } }, e)));
+}
+
+const react = (m, emoji, on) => act({ react: { to: view.chat.talks.find((t) => t.open).who, number: m.number, emoji, on } });
+
+function reactions(m, here) {
+  return m.reactions.length > 0 && h("div", { key: "reactions", class: "reactions" }, m.reactions.map(({ emoji, names }) => {
+    const mine = names.includes(view.chat.me);
+    const who = names.map((n) => (n === view.chat.me ? "you" : n)).join(", ");
+    return h("button", { key: emoji, type: "button", class: mine ? "reaction own" : "reaction", "aria-pressed": String(mine), "aria-label": `${emoji} ${names.length}`, "data-tip": who, disabled: !here, onclick: () => react(m, emoji, !mine) },
+      h("span", { class: "emoji" }, emoji), names.length);
+  }));
+}
+
 /** Several in a row from the same person have their name only once. */
-function message(m, i, all) {
+function message(m, i, all, here) {
   const before = all[i - 1];
   const more = before?.name === m.name && before.mine === m.mine && m.at - before.at < 300;
   return h("div", { key: m.number, class: `message${more ? " more" : ""}${m.mine ? " mine" : ""}` },
     !more && h("div", { class: "by" }, h("strong", {}, m.name), h("time", {}, clock(m.at))),
-    h("p", {}, withLinks(m.text)));
+    h("p", {}, withLinks(m.text)),
+    here && iconButton("smile", "React", (e) => choose(e, m), { class: picker?.number === m.number ? "small react open" : "small react" }),
+    reactions(m, here));
 }
 
 function chat({ talks, lines }) {
@@ -333,7 +366,7 @@ function chat({ talks, lines }) {
       onclose: t.who && (() => { drafts.delete(t.who); act({ close_chat: t.who }); }),
     }))), iconButton("fold", "Hide chat", () => showChat(false))),
     // From below, so that the newest stays in sight.
-    h("div", { key: `lines ${to}`, class: "scroll lines", role: "log", "aria-label": `Messages: ${open.name}`, tabindex: 0 }, h("div", {}, lines.map(message))),
+    h("div", { key: `lines ${to}`, class: "scroll lines", role: "log", "aria-label": `Messages: ${open.name}`, tabindex: 0 }, h("div", {}, lines.map((m, i) => message(m, i, lines, open.here)))),
     h("form", { key: `form ${to}`, class: "bar write", onsubmit: (e) => { e.preventDefault(); send(e.target.text); } },
       h("textarea", {
         name: "text", rows: 1, maxlength: 500, "aria-label": `Message to ${open.name}`, placeholder: `Message to ${open.name}`, disabled: !open.here,
@@ -454,6 +487,7 @@ function draw() {
     pane,
     controls(),
     menu && personMenu(),
+    picker && emojiMenu(),
     dialog && question(),
     tip && explanation(),
   ]);
@@ -490,18 +524,23 @@ function point(element) {
 addEventListener("pointerover", (e) => point(e.target.closest?.("[data-tip]") ?? null));
 document.documentElement.addEventListener("pointerleave", () => point(null));
 
+function closeMenus() {
+  menu = picker = null;
+  draw();
+}
+
 addEventListener("pointerdown", (e) => {
   point(null);
-  if (menu && !e.target.closest(".menu")) { menu = null; draw(); }
+  if ((menu || picker) && !e.target.closest(".menu")) closeMenus();
 }, true);
 addEventListener("resize", () => view && draw());
 addEventListener("focus", () => view && draw());
-addEventListener("blur", () => { if (menu) { menu = null; draw(); } });
+addEventListener("blur", () => (menu || picker) && closeMenus());
 
 addEventListener("keydown", (e) => {
   // The key to talk with is being chosen, not used.
   if (view?.settings?.keys.some((k) => k.choosing)) return e.preventDefault();
-  if (e.key === "Escape" && menu) { menu = null; draw(); }
+  if (e.key === "Escape" && (menu || picker)) closeMenus();
   // This is no page to reload, print or search.
   if (/^F\d+$/.test(e.key) || (e.ctrlKey && !e.altKey && /^[fgjnoprsu]$/i.test(e.key))) e.preventDefault();
 }, true);
