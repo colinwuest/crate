@@ -55,6 +55,23 @@ written in Rust. The Arma mod stays exactly as it is.
 - The client needs 64-bit Windows 10 or 11.
 - There is no text chat.
 
+## Security
+
+| | How it works now |
+| --- | --- |
+| **On the way** | Everything between a client and the server, voices included, is encrypted with TLS 1.3 over QUIC. This cannot be turned off |
+| **At the server** | **There is no end-to-end encryption.** The server decrypts voices to pass them on, so whoever runs it could listen in. CRATE's server does not record or store them |
+| **Is it the right server?** | The client remembers the server's certificate from the first connection and refuses any other, as SSH does. The first connection itself is taken on trust |
+| **Who gets in** | Whoever has the server's password; channels can have their own. There are no accounts, so a name proves nothing. Without a password the server is open to all |
+| **Administrators** | Whoever has a second password can kick and ban. Bans go by digests of two ids of the PC, different for each server. A modified client can get around them |
+| **Attacks on the server** | Limits on password guesses, connections and messages for each address or person. Attacks that fill the server's line are up to its hosting provider |
+| **Speaking as someone else** | The server puts the sender on everything it passes on |
+| **Updates** | Only files signed with the author's Ed25519 key are installed, and never older versions |
+| **Stored passwords** | As plain text: in the client's settings in the Windows user's profile, and in the server's `server.toml` |
+
+Details are in the [server guide](docs/server.md#security-and-privacy). Please report
+problems [privately](SECURITY.md).
+
 ## Getting started
 
 1. One person sets up a server: [server guide](docs/server.md).
