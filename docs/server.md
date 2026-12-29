@@ -32,7 +32,7 @@ admin_password = ""          # for kicking and banning; see "Administrators"
 max_users = 128
 check_for_updates = true     # look for new versions; see "Updating"
 automatic_updates = true     # and install them when nobody is in a mission
-voice_kbps = 64              # quality of voices, 24 to 160; see "Bandwidth"
+voice_kbps = 96              # quality of voices, 24 to 160; see "Bandwidth"
 voice_activation = true      # false: everyone has to use push to talk
 
 [[channels]]                 # people arrive in the first channel
@@ -143,20 +143,20 @@ the two `.der` files.
 
 ## Bandwidth
 
-One voice takes about 105 kbit/s: 64 for the sound and the rest for packaging. It goes to
+One voice takes about 140 kbit/s: 96 for the sound and the rest for packaging. It goes to
 everyone else in the channel, so the server's upload is what counts:
 
 | In the channel | Talking at once | Upload |
 | --- | --- | --- |
-| 30 | 3 | 9 Mbit/s |
-| 60 | 5 | 31 Mbit/s |
-| 120 | 8 | 100 Mbit/s |
+| 30 | 3 | 12 Mbit/s |
+| 60 | 5 | 41 Mbit/s |
+| 120 | 8 | 135 Mbit/s |
 
-If that is too much, lower `voice_kbps`. At 32, a voice takes about 70 kbit/s in all and
-still sounds good. Above 96 there is little left to gain.
+If that is too much, lower `voice_kbps`. At 64, a voice takes about 105 kbit/s in all, and at
+32 about 70, which still sounds good. Above 96 there is little left to gain.
 
 The processor hardly matters. With 120 players on a desktop computer from the last few
-years, the server took 2 % of one core while nobody talked, 80 % with 5 talking and one and
+years, the server took 2 % of one core while nobody talked, 80 % with 5 talking and two and
 a half cores with 20 talking, and used 22 MB of memory. It spreads over several cores. To measure
 yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
 

@@ -14,7 +14,7 @@ pub const PACKET: usize = 480;
 /// What CRATE 0.2 sends, and all that its server has room for.
 pub const LONG_PACKET: usize = 960;
 /// Bits per second, unless the server asks for something else.
-pub const BITRATE: i32 = 64_000;
+pub const BITRATE: i32 = 96_000;
 
 pub struct Encoder(*mut OpusEncoder, i32);
 unsafe impl Send for Encoder {}
@@ -145,7 +145,7 @@ mod tests {
     fn voices_come_through_clean() {
         let (noise, bits) = measure(BITRATE, PACKET);
         assert!(noise < -15.0, "{noise} dB");
-        assert!((50_000.0..75_000.0).contains(&bits), "{bits}");
+        assert!((75_000.0..110_000.0).contains(&bits), "{bits}");
         let (long, _) = measure(BITRATE, LONG_PACKET);
         assert!(noise < long + 1.0, "short packets are about as good: {noise} {long}");
         let (less, few) = measure(24_000, PACKET);

@@ -46,7 +46,7 @@ The internal names begin with `acre-` because the program had a different name a
 4. **Levelling.** Speech is brought to -18 dB. It adapts only during speech and slowly, so
    a raised voice still sounds raised. This happens before sending, so that ACRE2's
    distances and radio effects work on voices of equal loudness.
-5. **Encoding.** [Opus](https://opus-codec.org) in its full-band mode, 64 kbit/s unless the
+5. **Encoding.** [Opus](https://opus-codec.org) in its full-band mode, 96 kbit/s unless the
    server says otherwise, in packets of 10 ms.
 6. **Network.** Unreliable QUIC datagrams through the server.
 7. **Jitter buffer.** Collects 50 ms before playing, puts packets in order, and conceals

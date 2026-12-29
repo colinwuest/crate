@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Voices arrive 10 ms sooner: they travel in packets of 10 ms instead of 20. A voice takes
-  about 105 kbit/s now instead of 85, so have a look at the
-  [server guide](docs/server.md#bandwidth) if yours is short of upload. 0.2 still works with
-  this version, but listeners with 0.2 can hear short gaps on a bad line.
+- Voices arrive 10 ms sooner: they travel in packets of 10 ms instead of 20. Older
+  versions still work with this one, but their listeners can hear short gaps on a bad line.
+- Voices have 96 kbit/s instead of 64, unless `server.toml` says otherwise. **Servers set up
+  before this version have `voice_kbps = 64` in that file**; change it there.
+- Both take more upload: a voice is now about 140 kbit/s in all, or 105 if it stays at 64. It
+  was 85. See [bandwidth](docs/server.md#bandwidth).
 - Settings, *Remove echo*: for those who use speakers instead of a headset. It is off at first,
   as it delays the voice by 10 ms.
 

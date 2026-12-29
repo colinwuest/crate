@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Barrier;
 
-/// Size of a packet at 64 kbit/s.
-const PACKET: usize = 80;
+/// Size of a packet at 96 kbit/s.
+const PACKET: usize = 120;
 
 #[derive(Default)]
 struct Tally {

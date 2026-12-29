@@ -67,7 +67,7 @@ impl Default for Config {
             max_users: 128,
             check_for_updates: true,
             automatic_updates: true,
-            voice_kbps: 64,
+            voice_kbps: 96,
             voice_activation: true,
             channels: vec![channel("Lobby"), channel("ACRE")],
         }
