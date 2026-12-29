@@ -1,5 +1,6 @@
 # Pushing a tag such as v0.2.0 builds, signs and publishes that version. Everyone's
-# CRATE then installs it. Needs the secret UPDATE_KEY; see docs/development.md.
+# CRATE then installs it. Needs the secrets UPDATE_KEY and DOCKERHUB_TOKEN; see
+# docs/development.md.
 name: Release
 
 on:
@@ -12,6 +13,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST: "1.100.1"
+  IMAGE: cwuest/crate-server
 
 jobs:
   check:
@@ -20,14 +22,17 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
-      - name: The tag is this version, and there is a key
+      - name: The tag is this version, and there are the secrets
         env:
           UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           version=$(grep -m1 -oP '^version = "\K[^"]+' Cargo.toml)
           test "$GITHUB_REF_NAME" = "v$version" || { echo "::error::Cargo.toml says $version"; exit 1; }
           grep -q "^## $version" CHANGELOG.md || { echo "::error::CHANGELOG.md does not mention $version"; exit 1; }
           test -n "$UPDATE_KEY" || { echo "::error::The secret UPDATE_KEY is missing"; exit 1; }
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "${IMAGE%%/*}" --password-stdin
+          docker logout
 
   windows:
     name: Windows
@@ -122,3 +127,28 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           awk -v v="$version" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
           gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "CRATE $version" --notes-file notes.md
+
+  docker:
+    name: Docker image
+    # Has the same program as the release, and is only for versions that are out.
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: out
+      - name: Build and try it
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          docker build -t "$IMAGE:$version" -t "$IMAGE:latest" --label "org.opencontainers.image.version=$version" -f Dockerfile out
+          sh tools/try-image.sh "$IMAGE:$version" "$version"
+      - name: Publish
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          trap 'docker logout' EXIT
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "${IMAGE%%/*}" --password-stdin
+          docker push --all-tags "$IMAGE"

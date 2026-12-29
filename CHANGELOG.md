@@ -7,7 +7,9 @@
 - Voices have 96 kbit/s instead of 64, unless `server.toml` says otherwise. **Servers set up
   before this version have `voice_kbps = 64` in that file**; change it there.
 - Both take more upload: a voice is now about 140 kbit/s in all, or 105 if it stays at 64. It
-  was 85. See [bandwidth](docs/server.md#bandwidth).
+  was 85. See [bandwidth](https://github.com/colinwuest/crate/blob/main/docs/server.md#bandwidth).
+- A [Docker image](https://github.com/colinwuest/crate/blob/main/docs/server.md#with-docker) of the server for Linux.
+- The README tells [how CRATE is secured](https://github.com/colinwuest/crate#security), and what it does not protect.
 - Settings, *Remove echo*: for those who use speakers instead of a headset. It is off at first,
   as it delays the voice by 10 ms.
 

@@ -126,7 +126,7 @@ Debug builds never look for updates.
 
 | Workflow | When | |
 | --- | --- | --- |
-| [CI](../.github/workflows/ci.yml) | Every push and pull request | Formatting, Clippy without warnings, all tests on Windows including automatic volume, a release build that is installed and removed, tests of the server on Linux, and a check for known vulnerabilities in libraries, also weekly |
+| [CI](../.github/workflows/ci.yml) | Every push and pull request | Formatting, Clippy without warnings, all tests on Windows including automatic volume, a release build that is installed and removed, tests of the server and its Docker image on Linux, and a check for known vulnerabilities in libraries, also weekly |
 | [Release](../.github/workflows/release.yml) | Tags such as `v0.2.0` | See below |
 | [Compare with ACRE2](../.github/workflows/compare.yml) | Changes to the engine, and by hand | Downloads both supported releases of ACRE2, runs the comparison for 2, 6 and 8 speakers, and a session through each real game extension |
 
@@ -145,7 +145,8 @@ Before opening a pull request:
        git tag v0.2.0
        git push origin v0.2.0
 
-The workflow tests, builds, signs and publishes. **Within hours every running client and
+The workflow tests, builds, signs and publishes, on GitHub and then the server for Linux on
+Docker Hub. **Within hours every running client and
 server downloads the release**, so a broken one has to be followed by a higher version;
 they never go back. Servers use the bare programs, `crate-server-windows.exe` and
 `crate-server-linux`; the packages next to them are for people.
@@ -153,6 +154,9 @@ they never go back. Servers use the bare programs, `crate-server-windows.exe` an
 Releases are signed with the repository secret `UPDATE_KEY`, an Ed25519 private key in PEM
 form. Its public half is in `crates/update/src/lib.rs`. GitHub does not show secrets again,
 so keep a copy elsewhere. Without the key, installed clients cannot be updated any more.
+The secret `DOCKERHUB_TOKEN` is an access token of Docker Hub that may read and write; the
+image's name is at the top of the workflow. `tools/try-image.sh` tests an image.
+
 Forks need a key of their own:
 
     openssl genpkey -algorithm ed25519 -out key.pem

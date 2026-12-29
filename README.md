@@ -51,7 +51,7 @@ written in Rust. The Arma mod stays exactly as it is.
 - **The whole group has to switch together.** People on TeamSpeak and people on CRATE
   cannot hear each other.
 - Someone has to run the server. It is one small program; see the
-  [server guide](docs/server.md).
+  [server guide](docs/server.md). There is a Docker image for Linux.
 - The client needs 64-bit Windows 10 or 11.
 - There is no text chat.
 

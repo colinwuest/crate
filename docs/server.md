@@ -22,6 +22,23 @@ By default the files are in the current folder. Another can be given:
 
     crate-server /srv/crate
 
+### With Docker
+
+There is an [image for 64-bit Linux](https://hub.docker.com/r/cwuest/crate-server) on x86.
+It keeps the files above in `/data`, and does not run as root but as user 65532, who needs to
+own that folder:
+
+    sudo install -d -o 65532 -g 65532 /srv/crate
+    docker run -d --name crate --restart unless-stopped -p 9990:9990/udp -v /srv/crate:/data cwuest/crate-server
+
+Then edit `/srv/crate/server.toml` and run `docker restart crate`. The server's output is in
+`docker logs crate`. It [updates itself](#updating) inside the container. A container made
+anew has the version of its image at first, so get the latest one before:
+`docker pull cwuest/crate-server`.
+
+With Docker Desktop or rootless Docker, everybody may seem to come from one address, and would
+share the limits [below](#security-and-privacy). `docker logs` shows the addresses.
+
 ## Configuration
 
 ```toml

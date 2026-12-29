@@ -83,6 +83,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p acre-server -p acre-proto -p acre-core
       - run: cargo build --locked --release -p acre-server
+      - name: Docker image
+        run: |
+          mkdir image
+          tar czf image/crate-server-linux.tar.gz LICENSE -C target/release crate-server
+          docker build -t crate-server -f Dockerfile image
+          sh tools/try-image.sh crate-server
 
   badge:
     name: Coverage badge
