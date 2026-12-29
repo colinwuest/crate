@@ -20,8 +20,8 @@
    voice activation.
 5. Add `-skipAcrePluginCopy` to Arma's launch parameters. Otherwise the mod tries to copy
    its plugin into TeamSpeak at every start, and complains if TeamSpeak is not installed.
-6. Start Arma with ACRE2 as usual and join a **multiplayer** mission. The window then says
-   "Arma 3 connected" and shows the version of ACRE2.
+6. Start Arma with ACRE2 as usual and join a **multiplayer** mission. The gamepad next to
+   the microphone button then turns green; point at it to see the version of ACRE2.
 
 The push-to-talk key in CRATE is for direct speech. Radio keys stay where they are, in
 Arma's controls.
@@ -58,7 +58,8 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
   who muted themselves, a yellow speaker for those you silenced, a shield for administrators. Point at
   any icon to see what it means.
 - **At the bottom:** your flag and name. While you talk the flag has a green ring, and below the
-  name it says whether you do so directly, on a radio or on the intercom.
+  name it says whether you do so directly, on a radio or on the intercom. The gamepad is green
+  while Arma is connected.
 - **Flag:** the country set in that person's Windows. It is not worked out from the
   internet address. Choose another, or none, in Settings.
 - **Signal bars:** that person's own packet loss over the last half minute, or up to five
@@ -109,7 +110,7 @@ there as plain text.**
 
 ## If something does not work
 
-**It keeps saying "Waiting for Arma 3".**
+**The gamepad at the bottom stays grey ("Waiting for Arma 3").**
 ACRE2 only contacts a voice program in multiplayer. In singleplayer and in the editor's
 normal preview there is no connection, and there are no radio clicks. To test alone, use
 *Play in Multiplayer* in the editor.

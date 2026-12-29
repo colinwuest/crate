@@ -61,7 +61,7 @@ foreach ($p in ('main', 'light', 'in-game'), ('main', 'dark', 'in-game-dark'), (
     $left = $screen.Left + 40
     if ([Windows.Forms.Cursor]::Position.X -lt $screen.Left + $screen.Width / 2) { $left += $screen.Width / 2 }
     [void][Win]::SetWindowPos($window, 0, $left, $screen.Top + 40, 0, 0, 0x15)
-    Start-Sleep 3
+    Start-Sleep 4
     # Windows colours a frame only when it next draws it.
     $dark = [int]($p[1] -eq 'dark')
     [void][Win]::DwmSetWindowAttribute($window, 20, [ref]$dark, 4)

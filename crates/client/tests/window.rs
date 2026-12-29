@@ -321,6 +321,8 @@ fn an_evening() {
     ann.until("the switch", |c| c.connect_on_start && c.name == "Ann" && c.server == server.to_string());
     assert!(ann.there("Your name"));
     ann.click("Server");
+    // The page learns a moment later that there is all it needs.
+    soon("the button", || (ann.page.ask("document.querySelector('[type=submit]').disabled") == false).then_some(()));
     ann.enter();
     ann.sees("Disconnect");
     for text in ["Lobby", "ACRE", "Staff (password)", "Ann", "Bob", "Cat", "in game", "mic off", "sound off"] {
@@ -539,24 +541,27 @@ fn in_the_game() {
     ann.state.lock().on_game_connected(game);
     ann.state.lock().on_game_message("getPluginVersion:,");
     ann.state.lock().on_game_message("getVOIPServerName:");
-    ann.sees("Arma 3 connected");
-    // The state in the middle and the version on the right, where the buttons end. In the
-    // smallest window the state makes room.
+    // An icon next to the button for the microphone, and more when pointed at.
+    soon("the version", || ann.state.lock().engine.mod_version().map(drop));
+    let known = format!("Arma 3 connected, ACRE2 {}", ann.state.lock().engine.mod_version().unwrap());
+    ann.sees(&known);
+    assert_eq!(ann.page.ask("document.body.innerText.includes('ACRE2')"), false);
+    ann.hover(&known);
+    soon("an explanation", || ann.there_as("tooltip").then_some(()));
+    assert_eq!(ann.page.ask("document.querySelector('[role=tooltip]').textContent"), known);
+    ann.hover("Ann");
+    soon("no explanation", || (!ann.there_as("tooltip")).then_some(()));
+    // Everything has room in the smallest window too.
     for width in [420, 340] {
         ann.page.resize(width, 800);
-        let place = |class: &str| {
-            let b = ann.page.ask(&format!(
-                "(({{left, right}}) => [left, right])(document.querySelector('{class}').getBoundingClientRect())"
-            ));
-            (b[0].as_f64().unwrap(), b[1].as_f64().unwrap())
-        };
         soon("the new size", || (ann.page.ask("innerWidth") == width).then_some(()));
-        let (state, version, last) = (place(".game"), place(".version"), place(".dock button:last-child"));
-        assert!((version.1 - last.1).abs() < 3.0, "{version:?} {last:?}");
-        assert!(state.1 < version.0 + 1.0, "{state:?} {version:?}");
-        let cut = ann.page.ask("(v => v.scrollWidth > v.clientWidth)(document.querySelector('.version'))");
-        assert_eq!(cut, false, "at {width}");
-        assert!(width < 400 || ((state.0 + state.1) / 2.0 - 210.0).abs() < 2.0, "{state:?}");
+        let (game, mic, name) = (ann.place(&known), ann.place("Mute mic"), ann.place("Ann"));
+        assert!(
+            name.right <= game.left && game.right <= mic.left && mic.left - game.right < 10.0,
+            "{name:?} {game:?} {mic:?}"
+        );
+        let last = ann.place("Settings").right;
+        assert!(last <= f64::from(width) && ann.page.ask("document.querySelector('.who strong').scrollWidth <= document.querySelector('.who strong').clientWidth") == true, "at {width}");
     }
     ann.state.lock().transmitting = true;
     for (start, text) in [

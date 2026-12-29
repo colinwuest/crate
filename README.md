@@ -16,7 +16,7 @@ TeamSpeak and ACRE2's TeamSpeak plugin with a small client and server of its own
 written in Rust. The Arma mod stays exactly as it is.
 
 <p>
-  <img src="docs/images/in-game.png" width="400" alt="The client during a mission: channels, players with flags and signal bars, and a line saying Arma is connected with ACRE2 2.15.0.1066">
+  <img src="docs/images/in-game.png" width="400" alt="The client during a mission: channels, players with flags and signal bars, and a green gamepad because Arma is connected">
   <img src="docs/images/in-game-dark.png" width="400" alt="The same window with dark colours">
 </p>
 

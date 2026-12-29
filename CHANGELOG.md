@@ -11,6 +11,8 @@
     with new ones, without the chat.
 - Your own name and flag at the bottom of the window, with the buttons. The flag has a green ring
   while you talk.
+- A gamepad next to the microphone button is green while Arma is connected. Point at it for
+  ACRE2's version.
 - Settings are in tabs.
 - Letters chosen as keys for talking or muting do nothing while you write in CRATE.
 - The window opens where it was, as large as it was. Starting CRATE a second time brings back
@@ -20,8 +22,6 @@
   - Choosing a key with the keyboard no longer takes the Enter that opened the choice.
   - It needs Microsoft's WebView2, which is part of Windows 11 and comes to Windows 10 with its
     updates. Should it be missing, CRATE says so and offers the page to download it from.
-- At the bottom of the window, *Arma 3 connected* is in the middle and ACRE2's version on the
-  right.
 
 ## 0.2.2
 

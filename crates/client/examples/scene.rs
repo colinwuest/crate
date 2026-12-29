@@ -39,12 +39,15 @@ const PEOPLE: [(&str, &str, u16, bool, bool); 9] = [
 ];
 
 /// After how many milliseconds, by whom, and what.
-const WRITTEN: [(u64, &str, &str); 5] = [
-    (60, "Eriksson", "Slots are open, briefing at 18:50."),
-    (20, "Eriksson", "Radio plan:\nCommand  ch 1\nAlpha  ch 2\nBravo  ch 3"),
-    (20, "Alvarez", "Alpha still needs a medic"),
-    (20, "Dubois", "I can do that"),
-    (20, "Okafor", "Mods are at https://example.org/modlist.html if anybody is missing one."),
+const WRITTEN: [(u64, &str, &str); 8] = [
+    (60, "Eriksson", "Slots are open, briefing at 18:50. Still looking for a medic."),
+    (20, "Okafor", "I know a great joke about radios, but nobody ever receives it. Over."),
+    (20, "Dubois", "😂😂"),
+    (20, "Bennett", "Out. Please."),
+    (20, "Tanaka", "Too much static in that one 📻"),
+    (20, "Eriksson", "Okafor is the medic now. That joke needs one."),
+    (20, "Okafor", "Worth it 🫡"),
+    (20, "Alvarez", "Mods: https://example.org/modlist.html. No jokes in there, I checked."),
 ];
 
 fn main() {
