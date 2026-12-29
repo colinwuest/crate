@@ -1,7 +1,7 @@
 //! Servers that do not do what they should, and what the client makes of them.
 #![cfg(windows)]
 
-use acre_client::codec::{Encoder, PACKET};
+use acre_client::codec::{Encoder, LONG_PACKET, PACKET};
 use acre_client::config::Config;
 use acre_client::net::Network;
 use acre_client::state::{Link, Shared, State};
@@ -108,6 +108,7 @@ fn news_that_make_no_sense_do_no_harm() {
         let mut known: Vec<u16> = s.online().unwrap().users.keys().copied().collect();
         known.sort();
         assert_eq!(known, [5, 6, 7, 8]);
+        assert_eq!(s.voice_packet, LONG_PACKET, "it did not say that it takes short ones");
     }
     // All of them play, but only those who are here, and not whom the game has muted.
     let (game, _messages) = std::sync::mpsc::sync_channel(100);

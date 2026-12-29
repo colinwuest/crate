@@ -65,12 +65,12 @@ async fn main() -> Result<()> {
     }
     println!("{} players connected", crowd.len());
 
-    // An Opus packet of silence every 20 ms counts as talking.
-    let mut clock = tokio::time::interval(Duration::from_millis(20));
-    for n in 0..seconds * 50 {
+    // An Opus packet of silence every 10 ms counts as talking.
+    let mut clock = tokio::time::interval(Duration::from_millis(10));
+    for n in 0..seconds * 100 {
         clock.tick().await;
         for (_, dummy) in crowd.iter().filter(|(p, _)| p.talking) {
-            let voice = Voice { sequence: n as u16, last: false, opus: bytes::Bytes::from_static(&[0xfc, 0xff, 0xfe]) };
+            let voice = Voice { sequence: n as u16, last: false, opus: bytes::Bytes::from_static(&[0xf4, 0xff, 0xfe]) };
             let _ = dummy.connection.send_datagram(voice.to_server());
         }
     }

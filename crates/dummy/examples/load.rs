@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::Barrier;
 
 /// Size of a packet at 64 kbit/s.
-const PACKET: usize = 160;
+const PACKET: usize = 80;
 
 #[derive(Default)]
 struct Tally {
@@ -21,6 +21,8 @@ struct Tally {
     gone: AtomicU64,
     sent: AtomicU64,
     messages: AtomicU64,
+    /// Bits received, with the headers of UDP and IPv4.
+    bits: AtomicU64,
     /// Microseconds from mouth to ear.
     delays: Mutex<Vec<u32>>,
 }
@@ -81,6 +83,8 @@ async fn main() -> Result<()> {
         ms(1.0)
     );
     let messages = tally.messages.load(Relaxed) as f64 / (players * seconds) as f64;
+    let rate = tally.bits.load(Relaxed) as f64 / (players * seconds) as f64 / 1000.0;
+    println!("{rate:.0} kbit/s to each player");
     println!("{messages:.0} messages per player and second, {} players thrown out", tally.gone.load(Relaxed));
     Ok(())
 }
@@ -91,6 +95,12 @@ async fn play(player: Dummy, n: usize, talks: bool, seconds: usize, clock: Insta
     // Everyone has arrived in the channel by then.
     let start = tokio::time::Instant::now() + Duration::from_secs(2);
     let end = start + Duration::from_secs(seconds as u64);
+    let line = connection.clone();
+    let received = || {
+        let udp = line.stats().udp_rx;
+        (udp.bytes + 28 * udp.datagrams) * 8
+    };
+    let before = received();
 
     let hear = async {
         let mut delays = Vec::new();
@@ -106,9 +116,9 @@ async fn play(player: Dummy, n: usize, talks: bool, seconds: usize, clock: Insta
     };
     let talk = async {
         // Nobody starts at the same moment.
-        tokio::time::sleep_until(start + Duration::from_micros(n as u64 * 7919 % 20_000)).await;
-        let mut ticks = tokio::time::interval(Duration::from_millis(20));
-        for sequence in 0..if talks { seconds * 50 } else { 0 } {
+        tokio::time::sleep_until(start + Duration::from_micros(n as u64 * 7919 % 10_000)).await;
+        let mut ticks = tokio::time::interval(Duration::from_millis(10));
+        for sequence in 0..if talks { seconds * 100 } else { 0 } {
             ticks.tick().await;
             let mut opus = vec![0; PACKET];
             opus[..8].copy_from_slice(&(clock.elapsed().as_micros() as u64).to_le_bytes());
@@ -136,5 +146,6 @@ async fn play(player: Dummy, n: usize, talks: bool, seconds: usize, clock: Insta
         anyhow::Ok(())
     };
     tokio::try_join!(hear, talk, report, read)?;
+    tally.bits.fetch_add(received() - before, Relaxed);
     Ok(())
 }

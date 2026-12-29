@@ -715,12 +715,10 @@ fn a_full_server() {
         if n % 50 == 0 {
             game.send("ping:");
         }
-        if n % 2 == 0 {
-            let hum: [i16; PACKET] =
-                std::array::from_fn(|i| (((n as usize / 2 * PACKET + i) as f32 * 0.04).sin() * 3000.0) as i16);
-            let voice = Voice { sequence: n as u16 / 2, last: false, opus: encoder.encode(&hum).into() }.to_server();
-            others[..TALKERS].iter().for_each(|o| o.connection.send_datagram(voice.clone()).unwrap());
-        }
+        let hum: [i16; PACKET] =
+            std::array::from_fn(|i| (((n as usize * PACKET + i) as f32 * 0.04).sin() * 3000.0) as i16);
+        let voice = Voice { sequence: n as u16, last: false, opus: encoder.encode(&hum).into() }.to_server();
+        others[..TALKERS].iter().for_each(|o| o.connection.send_datagram(voice.clone()).unwrap());
         let mut out = [0i16; FRAME * 2];
         let began = Instant::now();
         let mut state = alice.state.lock();

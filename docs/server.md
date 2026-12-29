@@ -143,21 +143,21 @@ the two `.der` files.
 
 ## Bandwidth
 
-One voice takes about 85 kbit/s: 64 for the sound and the rest for packaging. It goes to
+One voice takes about 105 kbit/s: 64 for the sound and the rest for packaging. It goes to
 everyone else in the channel, so the server's upload is what counts:
 
 | In the channel | Talking at once | Upload |
 | --- | --- | --- |
-| 30 | 3 | 7 Mbit/s |
-| 60 | 5 | 25 Mbit/s |
-| 120 | 8 | 81 Mbit/s |
+| 30 | 3 | 9 Mbit/s |
+| 60 | 5 | 31 Mbit/s |
+| 120 | 8 | 100 Mbit/s |
 
-If that is too much, lower `voice_kbps`. At 32, a voice takes about 50 kbit/s in all and
+If that is too much, lower `voice_kbps`. At 32, a voice takes about 70 kbit/s in all and
 still sounds good. Above 96 there is little left to gain.
 
 The processor hardly matters. With 120 players on a desktop computer from the last few
-years, the server took 5 % of one core while nobody talked, 40 % with 5 talking and all of
-one with 20 talking, and used 22 MB of memory. It spreads over several cores. To measure
+years, the server took 2 % of one core while nobody talked, 80 % with 5 talking and one and
+a half cores with 20 talking, and used 22 MB of memory. It spreads over several cores. To measure
 yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
 
 ## Security and privacy

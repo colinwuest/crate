@@ -1,4 +1,4 @@
-//! Safe wrappers around the Opus codec: mono, 48 kHz, 20 ms packets.
+//! Safe wrappers around the Opus codec: mono, 48 kHz, packets of 10 ms.
 //!
 //! The encoder uses Opus's full-band music mode. Compared with its speech mode at the
 //! same rate, the noise it adds to a voice is about 6 dB lower, and it still comes out
@@ -10,7 +10,9 @@ use anyhow::{ensure, Result};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use unsafe_libopus::*;
 
-pub const PACKET: usize = 960;
+pub const PACKET: usize = 480;
+/// What CRATE 0.2 sends, and all that its server has room for.
+pub const LONG_PACKET: usize = 960;
 /// Bits per second, unless the server asks for something else.
 pub const BITRATE: i32 = 64_000;
 
@@ -39,9 +41,10 @@ impl Encoder {
         }
     }
 
-    pub fn encode(&mut self, pcm: &[i16; PACKET]) -> Vec<u8> {
+    /// `pcm` is one packet, of either length.
+    pub fn encode(&mut self, pcm: &[i16]) -> Vec<u8> {
         let mut out = vec![0u8; MAX_OPUS.min(500)];
-        let n = unsafe { opus_encode(self.0, pcm.as_ptr(), PACKET as i32, out.as_mut_ptr(), out.len() as i32) };
+        let n = unsafe { opus_encode(self.0, pcm.as_ptr(), pcm.len() as i32, out.as_mut_ptr(), out.len() as i32) };
         out.truncate(n.max(0) as usize);
         out
     }
@@ -64,20 +67,31 @@ impl Decoder {
         Ok(Self(d))
     }
 
-    /// `None` conceals a lost packet. `recover` takes the copy of the previous
-    /// packet out of this one instead.
-    pub fn decode(&mut self, opus: Option<&[u8]>, recover: bool) -> Vec<i16> {
+    /// `None` conceals a lost packet of `length` samples. `recover` takes the copy of the
+    /// previous packet out of this one instead.
+    pub fn decode(&mut self, opus: Option<&[u8]>, recover: bool, length: usize) -> Vec<i16> {
         let mut out = vec![0i16; 5760];
         let opus = opus.filter(|o| !o.is_empty());
         let (data, len) = opus.map_or((std::ptr::null(), 0), |o| (o.as_ptr(), o.len() as i32));
-        let room = if opus.is_none() || recover { PACKET } else { out.len() };
+        let room = if opus.is_none() || recover { length } else { out.len() };
         // Packets come from other people: a panic on nonsense must not end playback.
         let n = catch_unwind(AssertUnwindSafe(|| unsafe {
             opus_decode(self.0, data, len, out.as_mut_ptr(), room as i32, recover as i32)
         }))
         .unwrap_or(-1);
-        out.truncate(if n > 0 { n as usize } else { PACKET });
+        out.truncate(if n > 0 { n as usize } else { length });
         out
+    }
+}
+
+/// How many samples are in a packet, going by what it says itself: 10 ms, or 20 for
+/// anything else.
+pub fn length(opus: &[u8]) -> usize {
+    let length = |o: &u8| unsafe { opus_packet_get_samples_per_frame(o, 48_000) } as usize;
+    if opus.first().map(length) == Some(PACKET) {
+        PACKET
+    } else {
+        LONG_PACKET
     }
 }
 
@@ -95,7 +109,7 @@ mod tests {
     /// 14 kHz, and hiss.
     fn voice() -> Vec<i16> {
         let (mut phase, mut noise) = (0f32, 1u32);
-        (0..PACKET * 100)
+        (0..96_000)
             .map(|i| {
                 phase += (140.0 + 30.0 * (i as f32 / 9000.0).sin()) / 48_000.0;
                 noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -107,14 +121,15 @@ mod tests {
     }
 
     /// Coding noise relative to the signal in dB, and mean bits per second.
-    fn measure(bitrate: i32) -> (f32, f32) {
+    fn measure(bitrate: i32, packet: usize) -> (f32, f32) {
         let (mut encoder, mut decoder) = (Encoder::new().unwrap(), Decoder::new().unwrap());
         encoder.set_bitrate(bitrate);
         let pcm = voice();
-        let packets: Vec<_> = pcm.as_chunks().0.iter().map(|c| encoder.encode(c)).collect();
+        let packets: Vec<_> = pcm.chunks(packet).map(|c| encoder.encode(c)).collect();
+        assert!(packets.iter().all(|p| length(p) == packet));
         let full_band = packets.iter().all(|p| p[0] >> 3 >= 16);
         assert!(full_band || bitrate < BITRATE);
-        let out: Vec<i16> = packets.iter().flat_map(|p| decoder.decode(Some(p), false)).collect();
+        let out: Vec<i16> = packets.iter().flat_map(|p| decoder.decode(Some(p), false, packet)).collect();
         let power = |x: &mut dyn Iterator<Item = f32>| x.map(|v| v * v).sum::<f32>();
         // The codec delays by a few milliseconds.
         let part = 9600..80_000;
@@ -128,11 +143,13 @@ mod tests {
 
     #[test]
     fn voices_come_through_clean() {
-        let (noise, bits) = measure(BITRATE);
+        let (noise, bits) = measure(BITRATE, PACKET);
         assert!(noise < -15.0, "{noise} dB");
         assert!((50_000.0..75_000.0).contains(&bits), "{bits}");
-        let (less, few) = measure(24_000);
-        let (more, many) = measure(128_000);
+        let (long, _) = measure(BITRATE, LONG_PACKET);
+        assert!(noise < long + 1.0, "short packets are about as good: {noise} {long}");
+        let (less, few) = measure(24_000, PACKET);
+        let (more, many) = measure(128_000, PACKET);
         assert!(less > noise && noise > more, "{less} {noise} {more}");
         assert!(few < 32_000.0 && many > 100_000.0, "{few} {many}");
     }
@@ -153,10 +170,12 @@ mod tests {
                 })
                 .collect();
             for recover in [false, true] {
-                let n = decoder.decode(Some(&junk), recover).len();
+                let n = decoder.decode(Some(&junk), recover, PACKET).len();
                 assert!((120..=5760).contains(&n), "{n}");
             }
         }
-        assert_eq!(decoder.decode(None, false).len(), PACKET);
+        for packet in [PACKET, LONG_PACKET] {
+            assert_eq!(decoder.decode(None, false, packet).len(), packet);
+        }
     }
 }

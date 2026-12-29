@@ -243,6 +243,22 @@ pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream, limit:
     receive_bytes(stream, limit).await?.map(|b| decode(&b)).transpose()
 }
 
+/// How a server since 0.3 lets somebody in: it adds that voices may come in packets of
+/// 10 ms, which are twice as many. Clients from before ignore that.
+pub fn encode_welcome(welcome: &ToClient) -> Bytes {
+    encode(&(welcome, true))
+}
+
+/// Reads the answer to a greeting, and whether the server takes packets of 10 ms.
+pub async fn receive_answer(stream: &mut quinn::RecvStream) -> Result<Option<(ToClient, bool)>> {
+    receive_bytes(stream, MAX_MESSAGE).await?.map(|b| decode_answer(&b)).transpose()
+}
+
+fn decode_answer(body: &[u8]) -> Result<(ToClient, bool)> {
+    let (answer, more) = postcard::take_from_bytes(body).context("malformed message")?;
+    Ok((answer, more.first() == Some(&1)))
+}
+
 /// Reads a client's first message. From another version, only that is certain.
 pub async fn receive_hello(stream: &mut quinn::RecvStream) -> Result<Option<ToServer>> {
     receive_bytes(stream, MAX_REQUEST).await?.map(|b| decode_hello(&b)).transpose()
@@ -277,7 +293,7 @@ async fn receive_bytes(stream: &mut quinn::RecvStream, limit: usize) -> Result<O
     Ok(Some(body))
 }
 
-/// One 20 ms voice packet.
+/// One voice packet of 10 ms, or of 20 from before CRATE 0.3.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Voice {
     pub sequence: u16,
@@ -356,6 +372,16 @@ mod tests {
         let refusal = encode(&ToClient::Refused("no".into()));
         assert_eq!(refusal[4..], *b"\x00\x02no", "every version has to understand this one");
         assert!(decode_hello(&[]).is_err());
+    }
+
+    #[test]
+    fn short_packets_only_where_they_are_welcome() {
+        let answer = ToClient::Notice("in".into());
+        let new = encode_welcome(&answer);
+        assert_eq!(decode_answer(&new[4..]).unwrap(), (answer.clone(), true));
+        assert_eq!(decode::<ToClient>(&new[4..]).unwrap(), answer, "as CRATE 0.2 reads it");
+        assert_eq!(decode_answer(&encode(&answer)[4..]).unwrap(), (answer, false), "from a server of 0.2");
+        assert!(decode_answer(&[]).is_err());
     }
 
     #[test]

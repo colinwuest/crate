@@ -134,7 +134,7 @@ fn main() -> eframe::Result {
                         let voice = Voice { sequence, last: false, opus: encoder.encode(&[500; PACKET]).into() };
                         let _ = dummy.connection.send_datagram(voice.to_server());
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             });
         }

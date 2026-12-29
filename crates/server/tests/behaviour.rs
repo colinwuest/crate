@@ -325,17 +325,17 @@ async fn voices_stay_in_the_channel_and_within_bounds() {
         let ann = &ann;
         async move {
             let start = Instant::now();
-            for n in 0..100u32 {
+            for n in 0..200u32 {
                 for i in 0..times {
-                    ann.connection.send_datagram(packet((n as usize * times + i) as u16, 160)).unwrap();
+                    ann.connection.send_datagram(packet((n as usize * times + i) as u16, 80)).unwrap();
                 }
-                tokio::time::sleep_until((start + Duration::from_millis(20) * n).into()).await;
+                tokio::time::sleep_until((start + Duration::from_millis(10) * n).into()).await;
             }
         }
     };
-    assert_eq!(tokio::join!(speak(1), listen(&bob)).1.len(), 100);
+    assert_eq!(tokio::join!(speak(1), listen(&bob)).1.len(), 200);
     let flood = tokio::join!(speak(10), listen(&bob)).1.len();
-    assert!((100..300).contains(&flood), "{flood}");
+    assert!((200..600).contains(&flood), "{flood}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -393,7 +393,7 @@ async fn bad_line(server: SocketAddr) -> SocketAddr {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_line_does_not_delay_voices() {
     const TALKERS: usize = 20;
-    const PACKETS: usize = 300;
+    const PACKETS: usize = 600;
     let server = start(config());
     let bob = Dummy::join(&endpoint().unwrap(), bad_line(server).await, "Bob", "sesame").await.unwrap();
     let mut talkers = Vec::new();
@@ -403,9 +403,9 @@ async fn a_bad_line_does_not_delay_voices() {
     let start = Instant::now();
     let talk = async {
         for n in 0..PACKETS as u32 {
-            tokio::time::sleep_until((start + Duration::from_millis(20) * n).into()).await;
+            tokio::time::sleep_until((start + Duration::from_millis(10) * n).into()).await;
             for t in &talkers {
-                let mut opus = vec![0; 160];
+                let mut opus = vec![0; 80];
                 opus[..4].copy_from_slice(&(start.elapsed().as_millis() as u32).to_le_bytes());
                 let voice = Voice { sequence: n as u16, last: false, opus: opus.into() };
                 t.connection.send_datagram(voice.to_server()).unwrap();

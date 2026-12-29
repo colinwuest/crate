@@ -627,8 +627,8 @@ async fn session(shared: Arc<Shared>, incoming: quinn::Incoming, mut visit: Visi
         anyhow::Ok(())
     };
     let voice = async {
-        // 50 packets a second is normal speech.
-        let mut packets = Allowance::new(75.0, 100.0);
+        // 100 packets a second is normal speech.
+        let mut packets = Allowance::new(150.0, 200.0);
         // Half as much again as voices should take.
         let bytes = shared.config.voice_kbps.clamp(64, 160) as f64 * 1000.0 / 8.0 * 1.5;
         let mut bytes = Allowance::new(bytes, bytes);
@@ -721,7 +721,7 @@ fn admit(
         users: peers.values().map(|p| p.user.clone()).chain([user]).collect(),
         people: peers.values().map(|p| p.about).collect(),
     };
-    Shared::tell(&peer, &encode(&welcome));
+    Shared::tell(&peer, &encode_welcome(&welcome));
     peers.insert(id, peer);
     Ok(id)
 }

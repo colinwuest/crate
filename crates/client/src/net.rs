@@ -1,5 +1,6 @@
 //! The connection to the voice server.
 
+use crate::codec;
 use crate::state::{Link, Shared};
 use acre_proto::*;
 use anyhow::{anyhow, bail, Context, Result};
@@ -215,11 +216,11 @@ async fn session(state: &Shared) -> Result<()> {
     let identity = pinned.seen.lock().clone().context("the server did not identify itself")?;
     let machines = crate::machine::ids(&identity);
     send.write_all(&encode(&ToServer::Hello { version: VERSION, name, password, machines })).await?;
-    let answer = tokio::time::timeout(Duration::from_secs(10), receive::<ToClient>(&mut incoming, MAX_MESSAGE));
-    let welcome = match answer.await?? {
-        Some(w @ ToClient::Welcome { .. }) => w,
-        Some(ToClient::Refused(reason)) if reason == FULL => bail!(reason),
-        Some(ToClient::Refused(reason)) => bail!(Final(reason)),
+    let answer = tokio::time::timeout(Duration::from_secs(10), receive_answer(&mut incoming));
+    let (welcome, short_packets) = match answer.await?? {
+        Some((w @ ToClient::Welcome { .. }, short)) => (w, short),
+        Some((ToClient::Refused(reason), _)) if reason == FULL => bail!(reason),
+        Some((ToClient::Refused(reason), _)) => bail!(Final(reason)),
         _ => bail!("unexpected greeting from {server}"),
     };
 
@@ -232,6 +233,7 @@ async fn session(state: &Shared) -> Result<()> {
             s.save_config();
         }
         s.problems.remove("connection");
+        s.voice_packet = if short_packets { codec::PACKET } else { codec::LONG_PACKET };
         s.on_online(welcome, outbox, connection.clone());
     }
 

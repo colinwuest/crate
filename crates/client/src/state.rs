@@ -100,6 +100,8 @@ pub struct State {
     /// What the server wants a voice to take, in bits per second.
     pub voice_bitrate: i32,
     /// Whether the server allows it.
+    /// Samples in one packet; the server has to have room for short ones.
+    pub voice_packet: usize,
     pub voice_activation: bool,
     /// Loudness of the microphone, 0 to 1, and how speech-like it is.
     pub input_level: f32,
@@ -155,6 +157,7 @@ impl State {
             voice_activation: true,
             input_level: 0.0,
             input_speech: 0.0,
+            voice_packet: codec::PACKET,
             problems,
             notices: VecDeque::new(),
             warning: None,

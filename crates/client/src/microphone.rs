@@ -1,6 +1,6 @@
 //! From raw microphone samples to voice packets.
 
-use crate::codec::{Encoder, PACKET};
+use crate::codec::Encoder;
 use crate::config::Activation;
 use crate::leveler::Leveler;
 use crate::state::Shared;
@@ -41,7 +41,7 @@ impl Microphone {
             // not restart below what listeners have already heard.
             sequence: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| (d.as_millis() / 20) as u16),
+                .map_or(0, |d| (d.as_millis() / 10) as u16),
             hold: 0,
             sending: false,
         })
@@ -91,29 +91,28 @@ impl Microphone {
         }
         let samples = self.delayed.front().unwrap();
 
-        let open = {
+        let (open, length) = {
             let mut s = self.state.lock();
             s.input_level = level.max(s.input_level * 0.85);
             s.input_speech = speech;
-            s.microphone_open(self.hold > 0)
+            (s.microphone_open(self.hold > 0), s.voice_packet)
         };
         if open {
             self.packet.extend_from_slice(samples);
-            if self.packet.len() >= PACKET {
+            if self.packet.len() >= length {
                 self.send(false);
             }
         } else if self.sending {
-            self.packet.resize(PACKET, 0);
+            self.packet.resize(length, 0);
             self.send(true);
         }
         self.sending = open;
     }
 
     fn send(&mut self, last: bool) {
-        let pcm: &[i16; PACKET] = self.packet[..PACKET].try_into().unwrap();
         let bitrate = self.state.lock().voice_bitrate;
         self.encoder.set_bitrate(bitrate);
-        let opus = self.encoder.encode(pcm).into();
+        let opus = self.encoder.encode(&self.packet).into();
         self.packet.clear();
         self.sequence = self.sequence.wrapping_add(1);
         self.state.lock().send_voice(&Voice { sequence: self.sequence, last, opus });

@@ -18,30 +18,36 @@ most 4 KiB to the server and 256 KiB to the client.
 
 | Client to server | |
 | --- | --- |
-| `Hello` | Protocol version, name, server password. Must come first |
+| `Hello` | Protocol version, name, server password, digests that identify the PC. Must come first |
 | `Join` | Channel and its password |
 | `Status` | Microphone muted, sound muted, in game |
 | `Plugin` | A message for the ACRE2 engines of everyone else in the channel |
-| `Country`\* | ISO 3166 code, or none |
-| `Quality`\* | Ping and packet loss as the client measures them |
+| `Country` | ISO 3166 code, or none |
+| `Quality` | Ping and packet loss as the client measures them |
+| `Admin` | The administrator password |
+| `Order` | From administrators: kick, ban, lift a ban |
 
 | Server to client | |
 | --- | --- |
 | `Refused` | Reason in words; the connection then closes |
-| `Welcome` | Own id, server name, channels, users |
+| `Welcome` | Own id, server name, rules for voices, channels, users. Since 0.3 followed by a byte, 1, if voices may come in packets of 10 ms |
 | `Joined`, `Left`, `Moved`, `Status` | Changes to other users |
 | `Plugin` | With the sender's id, filled in by the server |
 | `Notice` | Text to show |
-| `People`\* | Country and quality of one or more users, collected for up to 250 ms |
-| `Bitrate`\*\* | Bits per second to spend on a voice |
-| `VoiceActivation`\*\* | Whether it is allowed; if not, only push to talk |
+| `People` | Country and quality of one or more users, collected for up to 250 ms |
+| `Admin` | Somebody has become an administrator |
+| `Bans` | All of them, only for administrators |
+| `Dismissed` | Why one has to leave |
 
 `Plugin` messages must start with `ext_` and be about the sender's own id, or they are
 dropped.
 
 ### Voice
 
-One datagram per 20 ms packet, little-endian:
+One datagram per packet of 10 ms, little-endian. Clients of 0.2 send packets of 20 ms, and so
+does everyone on a server of 0.2, which would drop more than 75 packets a second. The Opus data
+says which it is.
+
 
 | Field | Bytes | |
 | --- | --- | --- |
@@ -55,10 +61,8 @@ One datagram per 20 ms packet, little-endian:
 Old and new versions have to keep working together:
 
 - New messages go at the **end** of the enums. Existing ones never change.
-- `Hello` and `Welcome` are followed by one extra byte, `EXTRAS`, which says what the
-  sender understands beyond version 1. Versions from before it ignore it. Messages marked
-  \* are only sent to a side whose byte is at least 1, \*\* at least 2. For further
-  additions, raise it.
+- Messages can be followed by more bytes, which older versions ignore. That is how `Welcome`
+  tells of packets of 10 ms.
 - `VERSION` changes only if working together is impossible. Then the two sides refuse each
   other.
 
