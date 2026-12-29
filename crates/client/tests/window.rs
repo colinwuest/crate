@@ -1030,7 +1030,8 @@ fn the_server_may_allow_only_push_to_talk() {
     ann.state.lock().talk_key_down = true;
     assert!(ann.state.lock().microphone_open(false));
     ann.state.lock().talk_key_down = false;
-    ann.click("Disconnect");
+    // The connection may end while they are open.
+    ann.page.ask("__TAURI_INTERNALS__.invoke('act', { action: 'disconnect' }); 0");
     ann.misses("This server allows only push to talk.");
     ann.sees("Voice activation");
     assert_eq!(ann.state.lock().activation(), Activation::Voice);
@@ -1314,11 +1315,28 @@ fn people_write_to_each_other() {
     ann.sees("Message to Bob");
     ann.click("Close Bob");
     ann.sees("Message to Lobby");
-    // Settings are on top of it, and Chat brings it back.
+    // Settings are in front of it, where nothing else can be clicked.
     ann.click("Settings");
     ann.sees("Close settings");
-    ann.click("Chat");
+    ann.misses("Message to Lobby");
+    write(&mut bob, None, "Behind them");
+    soon("news", || (ann.state.lock().chat.channel.unread == 1).then_some(()));
+    // A click beside them closes them, one in them does not.
+    ann.press(ann.place("Audio"), "left", 1);
+    ann.press(Place { left: 200.0, right: 220.0, top: 2.0, bottom: 6.0 }, "left", 1);
+    ann.misses("Close settings");
     ann.sees("Message to Lobby");
+    soon("it to be read", || (ann.state.lock().chat.channel.unread == 0).then_some(()));
+    ann.click("Settings");
+    ann.sees("Close settings");
+    // For what they are about, there is an explanation in front of them.
+    ann.hover("Remove echo");
+    soon("an explanation", || ann.there_as("tooltip").then_some(()));
+    let top = "(({ left, top }) => document.elementsFromPoint(left + 5, top + 5).length)(document.querySelector('.tip').getBoundingClientRect())";
+    assert!(ann.page.ask(top).as_u64() > Some(0));
+    assert_eq!(ann.page.ask("document.querySelector('.tip').matches(':popover-open')"), true);
+    ann.escape();
+    ann.misses("Close settings");
 
     ann.page.ask("dispatchEvent(new Event('focus'))");
     ann.click("Hide chat");
@@ -1340,14 +1358,9 @@ fn people_write_to_each_other() {
     ann.click("Hide chat");
     // Moves the buttons.
     ann.misses("Message to Lobby");
-    ann.click("Settings");
-    soon("settings beside the channels", || {
-        (count(".both .channels") == 1 && count(".both .settings") == 1).then_some(())
-    });
     let row = "[...document.querySelectorAll('.person')].find((p) => p.textContent.includes('Bob'))";
     ann.page.ask(&format!("{row}.dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true }}))"));
     ann.sees("Message to Bob");
-    ann.misses("Close settings");
 
     // Somebody who has gone cannot be written to; what they wrote stays, with its day.
     let author = ann.state.lock().online().unwrap().member(bob.id).unwrap().author;
@@ -1807,7 +1820,8 @@ fn roles_have_colours_and_can_be_given() {
     // Nor is anything left of it, or of what was open, after leaving.
     ann.state.lock().become_admin("olympus".into());
     soon("our colour again", || (color("Ann") == "#e0a030").then_some(()));
-    let parts = || ann.page.ask("[...document.body.children].map((e) => e.localName + '.' + e.className.split(' ')[0])");
+    let parts =
+        || ann.page.ask("[...document.body.children].map((e) => e.localName + '.' + e.className.split(' ')[0])");
     ann.right_click("Bob");
     ann.click("Kick…");
     ann.sees("Kick Bob?");

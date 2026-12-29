@@ -24,7 +24,7 @@
 - A gamepad next to the microphone button is green while Arma is connected. Point at it for
   ACRE2's version.
 - Lines show which channels are inside which.
-- Settings are in tabs.
+- Settings open in front of the rest, and are in tabs.
 - Letters chosen as keys for talking or muting do nothing while you write in CRATE.
 - The window opens where it was, as large as it was. Starting CRATE a second time brings back
   the one that is running.

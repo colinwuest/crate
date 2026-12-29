@@ -278,25 +278,39 @@ const PARTS = {
   role: ["Role", "shield", role],
 };
 
+function isBeside({ currentTarget, clientX: x, clientY: y }) {
+  const { left, right, top, bottom } = currentTarget.getBoundingClientRect();
+  return x < left || x > right || y < top || y > bottom;
+}
+
 function settings(s) {
   // Not every server has any.
   const shown = Object.entries(PARTS).filter(([key]) => key !== "role" || s.role !== null);
   const [open, [, , inside]] = shown.find(([key]) => key === part) ?? shown[0];
-  return h("div", { key: "settings", class: "pane" },
+  const close = () => openSettings(false);
+  return h("dialog", {
+    key: "settings", class: "window", "aria-label": "Settings", tabindex: -1, born: (d) => { d.showModal(); d.focus(); },
+    // The program closes them; until then they stay.
+    oncancel: (e) => { e.preventDefault(); close(); },
+    // Beside them. Not a click, which may have begun on a slider in them.
+    onpointerdown: (e) => { if (e.target === e.currentTarget && isBeside(e)) close(); },
+  },
+    // It would be out of reach behind them.
+    h("div", { key: "news", class: "all news" }, news()),
     tabs("Kinds of settings", shown.map(([key, [label, name]]) =>
       ({ key, label, icon: icon(name), open: key === open, onclick: () => { part = key; draw(); } }))),
     h("div", { key: open, class: "scroll settings" }, inside(s)),
-    h("div", { key: "close", class: "bar" }, button("Close settings", () => openSettings(false))));
+    h("div", { key: "close", class: "bar" }, button("Close settings", close)),
+    tip && explanation());
 }
 
 // ---- Chat
 
 /** Beside the channels it stays as it was the last time; instead of them it is only for now. */
-const chatShown = () => Boolean(view.chat) && !view.settings && (wide() ? view.chat_beside : chatting);
+const chatShown = () => Boolean(view.chat) && (wide() ? view.chat_beside : chatting);
 function showChat(show) {
   if (wide()) set("chat_beside", show);
   else chatting = show;
-  if (view.settings) openSettings(false);
   draw();
 }
 
@@ -516,7 +530,7 @@ function controls() {
       icon(name, off), badge(count));
   const unread = view.chat?.talks.reduce((n, t) => n + t.unread, 0);
   return h("footer", {},
-    view.needs_key && h("button", { key: "needs key", type: "button", class: "poor link", onclick: () => { part = "talking"; if (!view.settings) openSettings(true); draw(); } }, "No push-to-talk key yet: choose one in Settings."),
+    view.needs_key && h("button", { key: "needs key", type: "button", class: "poor link", onclick: () => { part = "talking"; openSettings(true); } }, "No push-to-talk key yet: choose one in Settings."),
     h("div", { key: "dock", class: "dock" },
       h("span", { class: speaking.on ? "face on" : "face" }, me.flag ? flag(me.flag) : icon("person")),
       h("div", { class: "who" }, h("strong", {}, h("span", colored(me.color), me.name)), h("small", { class: speaking.on ? "good" : "" }, speaking.on && icon(speaking.icon), speaking.on ? speaking.text : me.how)),
@@ -524,7 +538,7 @@ function controls() {
       small("microphone", mic ? "Mic is off" : "Mute mic", mic, () => act({ mute: { microphone: !mic, sound } })),
       small("sound", sound ? "Sound is off" : "Mute sound", sound, () => act({ mute: { microphone: mic, sound: !sound } })),
       view.chat && !(wide() && chatShown()) && small("speech", "Chat", false, () => showChat(!chatShown()), chatShown(), unread),
-      small("settings", "Settings", false, () => openSettings(!view.settings), view.settings)));
+      small("settings", "Settings", false, () => openSettings(true))));
 }
 
 const openSettings = (open) => act({ open_settings: open });
@@ -615,11 +629,13 @@ function personMenu() {
 }
 
 function explanation() {
-  return h("div", { key: "tip", class: "tip", role: "tooltip", born: placeTip, style: { "--x": tip.x, "--y": tip.y } }, tip.text);
+  return h("div", { key: "tip", class: "tip", role: "tooltip", popover: "manual", born: placeTip, style: { "--x": tip.x, "--y": tip.y } }, tip.text);
 }
 
 /** Where there is room for it, now that its size is known. */
 function placeTip(t) {
+  // Above dialogs, too.
+  t.showPopover();
   const { width, height } = t.getBoundingClientRect();
   const { left, right, top, bottom } = tip.of;
   const below = bottom + 6 + height < innerHeight;
@@ -654,21 +670,23 @@ function drawAll() {
   // The next server has other messages.
   if (view.login) { editing = null; drafts.clear(); }
   const chats = chatShown();
-  const pane = view.settings ? settings(view.settings) : chats && chat(view.chat);
+  const pane = chats && chat(view.chat);
   const both = Boolean(pane && view.statistics && wide());
   document.body.classList.toggle("both", both);
   fill(document.body, [
     view.statistics && statistics(view.statistics),
-    h("div", { key: "news", class: "all news" }, news()),
+    h("div", { key: "news", class: "all news" }, !view.settings && news()),
     (both || !pane) && h("main", { key: "main" }, view.login ? login(view.login) : view.waiting ? waiting(view.waiting) : channels()),
     pane,
     controls(),
+    view.settings && settings(view.settings),
     menu && personMenu(),
     picker && emojiMenu(),
     dialog && question(),
-    tip && explanation(),
+    // What is not in the settings is out of reach meanwhile, for screen readers too.
+    tip && !view.settings && explanation(),
   ]);
-  if (chats) seen(view.chat);
+  if (chats && !view.settings) seen(view.chat);
   // What had the focus may be gone.
   checkTyping();
 }

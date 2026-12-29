@@ -87,8 +87,9 @@ The window is light or dark as chosen in Windows' settings, under *Personalisati
 
 ## Settings
 
-<img src="images/settings.png" width="400" alt="The settings page">
+<img src="images/settings.png" width="400" alt="The settings, in front of the channels">
 
+They open in front of everything else. *Close settings*, Esc or a click beside them closes them.
 They are in tabs: *Audio*, *Talking*, *General*, and *Role* if the server has any.
 
 | Setting | |
