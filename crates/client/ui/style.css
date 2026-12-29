@@ -319,7 +319,7 @@ dialog h2 { overflow: hidden; font-size: 15px; text-overflow: ellipsis; white-sp
 dialog .note { padding: 0; }
 .choice { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .choice input { flex: none; accent-color: var(--accent); }
-dialog.large { width: auto; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); padding: 10px; overflow: hidden; }
+dialog.large { width: fit-content; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); padding: 10px; overflow: hidden; }
 dialog.large img { display: block; min-width: 200px; max-width: 100%; max-height: calc(100vh - 110px); margin: 0 auto 8px; border-radius: 8px; object-fit: contain; }
 dialog.large .buttons { align-items: center; }
 dialog.large .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--weak); }
