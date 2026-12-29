@@ -1,6 +1,6 @@
 # Server guide
 
-The server passes voices and messages between players. It does not process audio, so any
+The server passes voices and messages between players, and keeps the messages. It does not process audio, so any
 machine will do. It does not have to be the machine the Arma server runs on.
 
 ## Setting up
@@ -45,13 +45,25 @@ share the limits [below](#security-and-privacy). `docker logs` shows the address
 name = "Example Group"       # shown to players
 listen = "0.0.0.0:9990"      # use "[::]:9990" for IPv6
 password = "choose one"
-admin_password = ""          # for kicking and banning; see "Administrators"
+admin_password = ""          # gives all rights; see "Roles"
 max_users = 128
 check_for_updates = true     # look for new versions; see "Updating"
 automatic_updates = true     # and install them when nobody is in a mission
 voice_kbps = 96              # quality of voices, 24 to 160; see "Bandwidth"
 voice_activation = true      # false: everyone has to use push to talk
 chat = true                  # false: nobody can write messages
+chat_history = 1000          # messages kept in each channel, at least 50; 0: none after a restart
+reactions = true             # emoji on messages
+image_previews = true        # show pictures, those behind links too
+files = true                 # false: nobody can send files
+file_size_mb = 100           # the largest file
+files_total_mb = 5000        # room for all; the oldest are deleted for new ones
+
+[[roles]]                    # optional; see "Roles"
+name = "Host"
+color = "#e8a33d"
+password = "a third one"
+kick = true
 
 [[channels]]                 # people arrive in the first channel
 name = "Lobby"
@@ -75,6 +87,9 @@ password = "another one"     # optional
 Without a password, anyone who finds the server can join. Changes take effect when the
 server is started again.
 
+A `server.toml` from an older version stays valid. What it does not mention is as shown here,
+so chat and files are on.
+
 Clients set themselves to `voice_kbps` and `voice_activation` when they connect; nobody can
 choose otherwise in Settings. The server cannot tell what opened a microphone, so a
 modified client could get around the latter.
@@ -87,18 +102,62 @@ hear those in the same channel, not those in the channels around or inside it.
 Most emoji work as symbols, as do letters and signs such as ★ or ✚.
 Flags do not, as they consist of two characters.
 
-## Administrators
+## Roles
 
-Whoever enters the `admin_password` in CRATE's Settings, under *Admin*, is an
-administrator until they disconnect. A shield next to the name shows it to everyone. Use a
-different password from the one for joining, and keep it to a few people: administrators can
-also kick and ban each other. Without an `admin_password` there are none.
+A role gives people a colour and rights that others do not have, or takes some away. List them in
+`server.toml`, the highest first:
 
-Administrators right-click a name to
+```toml
+[[roles]]
+name = "Host"
+color = "#e8a33d"
+password = "a third one"
+kick = true
+ban = true
+delete_messages = true
+give_roles = true
+file_size_mb = 500
+
+[[roles]]
+name = "Squad leader"
+color = "#4fb286"
+
+[[roles]]
+name = "Guest"
+voice_activation = false
+file_size_mb = 0
+```
+
+| | |
+| --- | --- |
+| `color` | Of their names. Made darker or lighter where it would be hard to read |
+| `password` | Whoever enters it in CRATE's Settings, under *Role*, has the role. Without one, only others can give it |
+| `voice_activation`, `reactions`, `image_previews` | As above, for these people. What you leave out is as for everyone |
+| `file_size_mb` | The largest file they can send; 0 for none |
+| `kick`, `ban` | See below |
+| `delete_messages` | Those of others: one, all by one person in a channel, or all in it |
+| `give_roles` | Their own role and those below it |
+
+**Rank:** nobody can kick, ban or give a role to someone whose role is higher. Those with the same
+role can.
+
+**`admin_password`** gives a role called *Administrator*, which is above all others and has every
+right. Use other passwords than the one for joining, and keep them to a few people.
+
+**People keep their role** when they come back, as the server remembers their PC in
+`people.toml`. To take a role away, right-click the name and choose *None* under *Role*. If you
+change a role's password, all who got it with the old one lose it; those who got it from someone
+keep it. If you remove a role from `server.toml`, nobody has it any more.
+
+### Kicking and banning
+
+Those whose role allows it right-click a name to
 
 - **kick** someone, who can come back at once, or
 - **ban** them, which disconnects them and refuses their PC from then on, whatever name they
   use. Someone who has just left can still be banned from a dialogue that is already open.
+
+A shield next to the name shows everyone who can do either.
 
 Both can have a reason, which the person gets to read. Settings lists the bans, with a button
 to lift each.
@@ -186,16 +245,28 @@ yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
 - Clients remember the server's identity at the first connection and refuse a different
   one, as SSH does.
 - `server.toml` holds the passwords as plain text. Protect the folder.
-- `bans.toml` holds the names of banned people, the reasons, and the digests of their PCs.
-  Of everyone else the server keeps nothing.
-- The last 50 messages of each channel stay in memory until the server is restarted, and whoever
-  enters the channel gets to read them. Those of people who are kicked or banned are
-  removed. Private messages are only passed on. None of them are written to a file or
-  to the server's output.
+- The server keeps these next to `server.toml`, all as plain text:
+
+  | | |
+  | --- | --- |
+  | `bans.toml` | Names of banned people, the reasons, and the digests of their PCs |
+  | `people.toml` | Name, role and digests of the PC of everyone who has a role or has written something |
+  | `chat` | The last messages of each channel. Whoever enters the channel can read them |
+  | `files` | What people have sent, private files too |
+
+  Private messages are only passed on, and kept on the two PCs. The server's output says who
+  deleted messages of others, but not what was in them.
+- A deleted message is gone from the server within a few seconds, with its files.
+- **Links to pictures:** the server fetches them, up to 10 MB each and only if the address ends like
+  a picture. It refuses addresses inside its own network. Whoever owns the page sees the
+  address of your server. `image_previews = false` stops this.
+- **Files** are only stored and passed on, not looked into. CRATE saves them to people's
+  *Downloads* and marks them as coming from the internet, so that Windows warns before starting one.
+  Nobody can take more than a quarter of `files_total_mb`.
 - Everyone on the server sees each other's name, channel, chosen flag, ping and packet
   loss. Addresses are shown only in the server's own output.
 - **Guessing passwords:** after five wrong ones, an address has to wait, about 20 seconds
-  for each further try. The administrator password has its own five; channel passwords allow
+  for each further try. Passwords of roles have their own five; channel passwords allow
   20 at first. People behind the same router
   share an address.
 - **Flooding:** an address can have ten connections waiting to get in, and half of the

@@ -31,10 +31,10 @@ written in Rust. The Arma mod stays exactly as it is.
   noise is removed; so is echo, for those with speakers instead of a headset.
 - **Shows how the connection is doing:** ping and packet loss, and signal bars next to
   every name.
-- **Text chat** with reactions, for each channel and between two people. The server can turn it off.
+- **Text chat** for each channel and between two people, with files, pictures and reactions.
 - **Reconnects by itself** and returns you to your channel.
-- **For those who run a server:** kick and ban, channels inside channels with symbols of
-  their own, and limits on sound quality and voice activation.
+- **For those who run a server:** roles with colours and rights of their own, kick and ban,
+  channels inside channels, and limits on sound quality, files and voice activation.
 - **Installs in one click and keeps itself up to date**, without administrator rights.
 - **Can be tried alone.** A helper gives an AI soldier in your own mission a voice.
 
@@ -61,10 +61,12 @@ written in Rust. The Arma mod stays exactly as it is.
 | | How it works now |
 | --- | --- |
 | **On the way** | Everything between a client and the server, voices included, is encrypted with TLS 1.3 over QUIC. This cannot be turned off |
-| **At the server** | **There is no end-to-end encryption.** The server decrypts voices to pass them on, so whoever runs it could listen in. CRATE's server does not record or store them. The same goes for messages, private ones too; it keeps the last 50 of each channel in memory until it is restarted |
+| **At the server** | **There is no end-to-end encryption.** The server decrypts voices to pass them on, so whoever runs it could listen in. CRATE's server does not record or store them. The same goes for messages and files, private ones too |
+| **What is stored** | On the server, as plain text: the last 1000 messages of each channel, and all files. Private messages only on the two PCs, as plain text, but files sent with them are on the server |
+| **Links to pictures** | The server fetches these pictures, so the page they are on does not learn who looks at them. It refuses addresses in its own network |
 | **Is it the right server?** | The client remembers the server's certificate from the first connection and refuses any other, as SSH does. The first connection itself is taken on trust |
 | **Who gets in** | Whoever has the server's password; channels can have their own. There are no accounts, so a name proves nothing. Without a password the server is open to all |
-| **Administrators** | Whoever has a second password can kick and ban. Bans go by digests of two ids of the PC, different for each server. A modified client can get around them |
+| **Roles** | They come with a password, or from somebody who may give them, and stay with the PC. Whoever can use that PC has them. Bans go by digests of two ids of the PC, different for each server. A modified client can get around them |
 | **Attacks on the server** | Limits on password guesses, connections and messages for each address or person. Attacks that fill the server's line are up to its hosting provider |
 | **Speaking as someone else** | The server puts the sender on everything it passes on |
 | **Updates** | Only files signed with the author's Ed25519 key are installed, and never older versions |

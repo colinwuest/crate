@@ -54,14 +54,20 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
   window made wide enough it is beside the channels. The arrows at its top right hide it. The first tab is the channel
   you are in. To write to one person, double-click the name, or right-click it and choose
   *Message*. Enter sends, Shift+Enter starts a new line.
-  To react to a message, point at it and click the smiley on its right. Clicking a reaction adds or
-  takes back yours; pointing at it shows whose they are. Some servers have no chat.
+  Some servers have no chat.
+  - **Point at a message** to react to it, or, if it is yours, to edit or delete it. The up arrow
+    edits your last one. Clicking a reaction adds or takes back yours; pointing at it shows
+    whose they are.
+  - **Files:** click the paper clip, drop them on the window, or paste a picture. They go with the
+    next message. What you save goes to *Downloads*.
+  - **Pictures** are shown, those behind links too. Click one to see it larger.
 - **Icons:** a gamepad for people in the game, a crossed-out microphone or speaker for those
-  who muted themselves, a yellow speaker for those you silenced, a shield for administrators. Point at
+  who muted themselves, a yellow speaker for those you silenced, a shield for those who can kick or ban. Point at
   any icon to see what it means.
 - **At the bottom:** your flag and name. While you talk the flag has a green ring, and below the
   name it says whether you do so directly, on a radio or on the intercom. The gamepad is green
   while Arma is connected.
+- **Colours of names:** the role that person has on this server. Point at the name to see it.
 - **Flag:** the country set in that person's Windows. It is not worked out from the
   internet address. Choose another, or none, in Settings.
 - **Signal bars:** that person's own packet loss over the last half minute, or up to five
@@ -83,7 +89,7 @@ The window is light or dark as chosen in Windows' settings, under *Personalisati
 
 <img src="images/settings.png" width="400" alt="The settings page">
 
-They are in tabs: *Audio*, *Talking*, *General*, and *Admin* if the server has administrators.
+They are in tabs: *Audio*, *Talking*, *General*, and *Role* if the server has any.
 
 | Setting | |
 | --- | --- |
@@ -101,9 +107,9 @@ They are in tabs: *Audio*, *Talking*, *General*, and *Admin* if the server has a
 ACRE2's own options in Arma for global and premix volume apply too. Its option for
 switching channels has no effect; the setting here decides.
 
-If the server has administrators, *Admin* has a field for their password. Entering it lets
-you kick and ban people by right-clicking their names; the
-[server guide](server.md#administrators) has the details. CRATE never saves this password.
+*Role* shows the one you have on this server, and has a field for the password of another. What it
+lets you do is up to whoever runs the server; the [server guide](server.md#roles) has the
+details. The server remembers your role by your PC. CRATE does not save this password.
 
 <img src="images/ban.png" width="400" alt="A dialogue asking whether to ban somebody, with a field for the reason">
 
@@ -136,7 +142,7 @@ Restart CRATE, which installs the new version if there is one. If it is the serv
 old, tell whoever runs it.
 
 **"You are banned from this server."**
-Only the server's administrators can lift that.
+Only those who can ban people there can lift that.
 
 **"This server's identity is not the one remembered from before."**
 Ask whoever runs the server whether it was reinstalled. If so, press *Trust the new
@@ -145,9 +151,12 @@ identity*. If not, somebody may be impersonating it.
 ## What a server learns about you
 
 Your name, channel, flag, ping and packet loss, which everyone there sees; your internet
-address; and two digests that identify your PC, so that people can be banned. The digests are
-different for each server and do not reveal anything about the PC.
+address; and two digests that identify your PC, so that people can be banned, and keep their role and
+their messages. The digests are different for each server and do not reveal anything about the PC.
 
-Whoever runs the server could also listen in and read messages, private ones included. CRATE's
-server stores neither: it only remembers the last 50 messages of each channel until it is
-restarted, to show them to those who come later. Your client keeps none when you disconnect.
+The server keeps what you write in channels, and all files you send. Whoever runs it could read
+these, and also listen in and read private messages, although CRATE's server does not store those.
+
+**Your PC keeps your private messages**, as plain text in `%APPDATA%\crate-voice\messages`. To
+delete a conversation there, choose *Delete…* at any of its messages. The other person keeps
+theirs. Deleting a single message of yours deletes it on both sides, if the other person is there.

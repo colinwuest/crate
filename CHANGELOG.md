@@ -6,10 +6,19 @@
   alone. A button next to the ones for muting opens it; in a wide window it is
   beside the channels, until you hide it with the arrows above it.
   - Reactions: point at a message and click the smiley, or click a reaction to join in.
-  - The server remembers the last 50 messages of each channel until it is restarted, for those
-    who come later. It writes none of them to a file.
-  - `chat = false` in `server.toml` turns it off. Clients and servers from before still work
-    with new ones, without the chat.
+  - Edit and delete what you wrote. Others see *(edited)*, or that a message was deleted.
+  - Files: with the paper clip, by dropping them on the window, or from the clipboard. Up to
+    100 MB each, unless the server says otherwise. Voices go first on your line.
+  - Pictures are shown, those behind links too.
+  - The server keeps the last 1000 messages of each channel. Private ones are kept only on the
+    two PCs.
+  - `chat = false` in `server.toml` turns it off, `files = false` only the files. Clients and
+    servers from before still work with new ones, without the chat.
+- **Roles.** Whoever runs a server can [set up](https://github.com/colinwuest/crate/blob/main/docs/server.md#roles)
+  roles with a colour, and choose for each: voice activation, size of files, pictures, reactions,
+  kicking, banning, deleting messages of others, and giving roles.
+  - People keep their role when they come back. **That now goes for administrators, too.**
+  - The tab *Admin* in Settings is now called *Role*.
 - Your own name and flag at the bottom of the window, with the buttons. The flag has a green ring
   while you talk.
 - A gamepad next to the microphone button is green while Arma is connected. Point at it for

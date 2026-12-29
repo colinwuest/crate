@@ -65,8 +65,8 @@ The variable is for the JavaScript of the window: its tests write there what the
 
 This counts lines of the program only: the tests themselves, the imitation client, the
 examples and `acre-oracle` are left out, as they would only make the figure look better.
-What is missing on a PC with a sound card is what only runs while the window closes, or without
-WebView2. The build on GitHub has no sound card; 99 % are needed there. The few lines that are only for Linux are not in the figure;
+What is missing on a PC with a sound card is mostly what goes wrong rarely, only runs while the window
+closes, or without WebView2. The build on GitHub has no sound card; 99 % are needed there. The few lines that are only for Linux are not in the figure;
 the same tests run there, too.
 
 ### Looking at the window
