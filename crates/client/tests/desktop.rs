@@ -7,6 +7,7 @@ use acre_client::{console, install, setup, test_voice};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::System::StationsAndDesktops::*;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const ALL: u32 = 0x1000_0000;
@@ -45,8 +46,23 @@ fn answering<T>(desktop: usize, buttons: &[i32], during: impl FnOnce() -> T) -> 
     })
 }
 
-/// Types this as the name of a file and chooses it, or cancels.
+/// Types this as the name of a file and chooses it, or cancels. Now and then the dialog of
+/// Windows stays empty on a desktop like this one when the PC is busy, and does not even
+/// close. Then there is another one.
 fn choosing(desktop: usize, name: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    (0..5).find_map(|_| choosing_once(desktop, name)).expect("a dialog that works")
+}
+
+fn choosing_once(desktop: usize, name: Option<&std::path::Path>) -> Option<Vec<std::path::PathBuf>> {
+    unsafe extern "system" fn dialog(window: HWND, found: LPARAM) -> i32 {
+        let mut class = [0; 20];
+        let n = unsafe { GetClassNameW(window, class.as_mut_ptr(), 20) } as usize;
+        let is = String::from_utf16_lossy(&class[..n]) == "#32770";
+        if is {
+            unsafe { *(found as *mut HWND) = window };
+        }
+        i32::from(!is)
+    }
     unsafe extern "system" fn field(window: HWND, found: LPARAM) -> i32 {
         let mut class = [0; 20];
         let n = unsafe { GetClassNameW(window, class.as_mut_ptr(), 20) } as usize;
@@ -57,35 +73,43 @@ fn choosing(desktop: usize, name: Option<&std::path::Path>) -> Vec<std::path::Pa
         }
         i32::from(!is)
     }
-    std::thread::scope(|scope| {
-        let chooser = scope.spawn(move || unsafe {
-            assert!(SetThreadDesktop(desktop as HDESK) != 0);
-            install::choose_files()
-        });
-        let start = Instant::now();
-        while !chooser.is_finished() {
-            assert!(start.elapsed() < Duration::from_secs(20), "nothing to choose from");
-            // The first may come before it is ready; here it never says that it is visible.
-            std::thread::sleep(Duration::from_millis(200));
-            unsafe {
-                let window = FindWindowW(windows_sys::w!("#32770"), std::ptr::null());
-                let mut edit: HWND = std::ptr::null_mut();
-                EnumChildWindows(window, Some(field), &raw mut edit as LPARAM);
-                if window.is_null() || edit.is_null() {
-                    continue;
-                }
-                let button = if let Some(name) = name {
-                    let text: Vec<u16> = name.to_str().unwrap().encode_utf16().chain([0]).collect();
-                    SendMessageW(edit, WM_SETTEXT, 0, text.as_ptr() as LPARAM);
-                    IDOK
-                } else {
-                    IDCANCEL
-                };
-                PostMessageW(window, WM_COMMAND, button as usize, 0);
-            }
+    let (id, thread) = std::sync::mpsc::channel();
+    let chooser = std::thread::spawn(move || unsafe {
+        assert!(SetThreadDesktop(desktop as HDESK) != 0);
+        id.send(GetCurrentThreadId()).unwrap();
+        install::choose_files()
+    });
+    let thread = thread.recv().unwrap();
+    let start = Instant::now();
+    while !chooser.is_finished() {
+        if start.elapsed() > Duration::from_secs(5) {
+            return None;
         }
-        chooser.join().unwrap()
-    })
+        // The first may come before it is ready; here it never says that it is visible.
+        std::thread::sleep(Duration::from_millis(200));
+        unsafe {
+            let (mut window, mut edit): (HWND, HWND) = (std::ptr::null_mut(), std::ptr::null_mut());
+            EnumThreadWindows(thread, Some(dialog), &raw mut window as LPARAM);
+            if window.is_null() {
+                continue;
+            }
+            EnumChildWindows(window, Some(field), &raw mut edit as LPARAM);
+            if edit.is_null() {
+                continue;
+            }
+            let button = if let Some(name) = name {
+                let text: Vec<u16> = name.to_str().unwrap().encode_utf16().chain([0]).collect();
+                // It may be closing already, and never answer.
+                let mut answer = 0;
+                SendMessageTimeoutW(edit, WM_SETTEXT, 0, text.as_ptr() as LPARAM, SMTO_ABORTIFHUNG, 500, &mut answer);
+                IDOK
+            } else {
+                IDCANCEL
+            };
+            PostMessageW(window, WM_COMMAND, button as usize, 0);
+        }
+    }
+    Some(chooser.join().unwrap())
 }
 
 /// The question, and then what came of it.

@@ -166,8 +166,9 @@ impl Drop for Page {
         }
         // What goes wrong in there leaves half of a page behind, which not every test would see.
         let failures = (!self.ended() && !std::thread::panicking())
-            .then(|| self.try_call("Runtime.evaluate", json!({ "expression": "failures.join()" })))
-            .flatten()
+            // It may be closing right now.
+            .then(|| self.send("Runtime.evaluate", json!({ "expression": "failures.join()" }), Duration::from_secs(5)))
+            .and_then(|answer| answer.ok()?)
             .map(|a| a["result"]["value"].as_str().unwrap_or_default().to_owned());
         // It may have closed itself.
         let _ = self.window.close();
