@@ -1,6 +1,7 @@
 //! What the client knows, and how its parts affect each other. The network, the
 //! game pipe, the audio callbacks and the window all go through one lock.
 
+use crate::chat::Chat;
 use crate::codec;
 use crate::config::{Activation, Config};
 use crate::echo::{both_sides, Played};
@@ -29,6 +30,8 @@ pub struct Online {
     people: HashMap<u16, Person>,
     /// Whether one can become an administrator here.
     pub administrators: bool,
+    /// Whether people can write to each other here.
+    pub chat: bool,
     /// Only administrators get these.
     pub bans: Vec<Ban>,
     told_country: Option<Country>,
@@ -97,6 +100,8 @@ pub struct State {
     pub sound_muted: bool,
     /// The user's own push-to-talk key is held.
     pub talk_key_down: bool,
+    /// Keys are for a text right now.
+    pub typing: bool,
     pub transmitting: bool,
     /// What the server wants a voice to take, in bits per second.
     pub voice_bitrate: i32,
@@ -112,6 +117,7 @@ pub struct State {
     pub notices: VecDeque<String>,
     /// What the user should know now, and since when they can see it.
     pub warning: Option<(String, Instant)>,
+    pub chat: Chat,
     streams: HashMap<u16, Stream>,
     /// "Stopped talking" messages held until the talker's last words have played.
     stopping: HashMap<u16, (String, Instant)>,
@@ -155,6 +161,7 @@ impl State {
             microphone_muted: false,
             sound_muted: false,
             talk_key_down: false,
+            typing: false,
             transmitting: false,
             voice_bitrate: codec::BITRATE,
             voice_packet: codec::PACKET,
@@ -164,6 +171,7 @@ impl State {
             problems,
             notices: VecDeque::new(),
             warning: None,
+            chat: Chat::default(),
             streams: HashMap::new(),
             stopping: HashMap::new(),
             game: None,
@@ -360,6 +368,16 @@ impl State {
         id.is_some()
     }
 
+    /// Writes to the person of that name, or to everyone in the channel.
+    pub fn say(&mut self, to: Option<&str>, text: String) {
+        let Some(o) = self.online() else { return };
+        let id = to.map(|name| o.users.values().find(|u| u.name == name).map(|u| u.id));
+        match id {
+            Some(None) => self.warn(format!("{} is not here any more.", to.unwrap_or_default())),
+            _ => self.send(ToServer::Say { to: id.flatten(), text }),
+        }
+    }
+
     pub fn become_admin(&mut self, password: String) {
         self.tried_password = Some(password.clone());
         self.send(ToServer::Admin(password));
@@ -390,7 +408,13 @@ impl State {
 
     // ---- voice server --------------------------------------------------------
 
-    pub fn on_online(&mut self, welcome: ToClient, outbox: UnboundedSender<ToServer>, connection: quinn::Connection) {
+    pub fn on_online(
+        &mut self,
+        welcome: ToClient,
+        chat: bool,
+        outbox: UnboundedSender<ToServer>,
+        connection: quinn::Connection,
+    ) {
         let ToClient::Welcome { id, server, rules, channels, users, people } = welcome else { return };
         self.notice(format!("Connected to {server}."));
         let back = self.last_channel.take();
@@ -405,6 +429,7 @@ impl State {
             stats: Stats::default(),
             people: people.into_iter().map(|p| (p.id, p)).collect(),
             administrators: rules.administrators,
+            chat,
             bans: Vec::new(),
             told_country: None,
             told_quality: None,
@@ -417,6 +442,10 @@ impl State {
         self.retry_at = None;
         self.engine.on_voice_connected(id);
         self.settle();
+        self.chat.channel = Default::default();
+        if chat {
+            self.send(ToServer::ReadsChat);
+        }
         if let Some(password) = self.admin_password.take() {
             self.become_admin(password);
         }
@@ -488,6 +517,8 @@ impl State {
                 let Some(u) = o.users.get_mut(&id) else { return };
                 let before = std::mem::replace(&mut u.channel, channel);
                 if id == me {
+                    // The server sends what was written there.
+                    self.chat.channel = Default::default();
                     self.forget_everyone();
                     self.engine.announce_again();
                 } else if channel == here {
@@ -512,6 +543,10 @@ impl State {
                 }
             }
             ToClient::Bans(bans) => o.bans = bans,
+            ToClient::Said(said) => {
+                let whom = said.to.and_then(|id| o.users.get(&id)).map(|u| u.name.as_str());
+                self.chat.add(said, me, whom);
+            }
             ToClient::Welcome { .. } | ToClient::Refused(_) | ToClient::Dismissed(_) => {}
         }
         self.settle();

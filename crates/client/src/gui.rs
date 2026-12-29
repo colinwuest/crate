@@ -3,17 +3,22 @@
 
 use crate::country;
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::ipc::Response;
 use tauri::utils::config::Color;
-use tauri::{AppHandle, State, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Monitor, PhysicalPosition, State, Theme, UserAttentionType, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
 use tokio::sync::Notify;
 
 pub trait Stage: Send {
-    /// What there is to see, with the `title` of the window. Nothing: time to close.
+    /// What there is to see, with the `title` of the window. Its button in the taskbar
+    /// flashes whenever `calls` goes up. Nothing: time to close.
     fn view(&mut self) -> Option<Value>;
     /// What somebody has done.
     fn act(&mut self, action: Value) -> anyhow::Result<()>;
@@ -21,12 +26,42 @@ pub trait Stage: Send {
     fn pause(&self) -> Duration {
         Duration::from_millis(100)
     }
+    /// The window is about to close, and this is where it was.
+    fn leave(&mut self, _: Place) {}
+}
+
+/// Of a window on the screen.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Place {
+    pub x: i32,
+    pub y: i32,
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
+}
+
+impl Place {
+    /// Whether enough of its upper edge is on one of these screens to get hold of it. Each
+    /// is given by its left, upper, right and lower edge.
+    fn is_on(&self, screens: impl IntoIterator<Item = [i32; 4]>) -> bool {
+        let (x, y) = (self.x.saturating_add(60), self.y.saturating_add(15));
+        screens
+            .into_iter()
+            .any(|[left, top, right, bottom]| (left..right - 60).contains(&x) && (top..bottom).contains(&y))
+    }
+}
+
+fn edges(m: &Monitor) -> [i32; 4] {
+    let (at, size) = (m.position(), m.size());
+    [at.x, at.y, at.x + size.width as i32, at.y + size.height as i32]
 }
 
 pub struct Options {
     pub size: (f64, f64),
     /// None: it stays as it is, without a frame.
     pub smallest: Option<(f64, f64)>,
+    /// Where it was the last time, which decides its size as well.
+    pub place: Option<Place>,
     /// None: as Windows has it.
     pub theme: Option<Theme>,
     /// Where WebView2 keeps its files.
@@ -45,6 +80,7 @@ struct Screen {
 struct Last {
     text: String,
     title: String,
+    calls: u64,
     /// Counts up from 1. Each page says which one it knows, as there may be more than one: the
     /// questions of a page that is gone still get their answers.
     number: u64,
@@ -58,7 +94,7 @@ enum Seen {
 }
 
 impl Screen {
-    fn look(&self, known: u64, title: impl FnOnce(&str)) -> Seen {
+    fn look(&self, known: u64, title: impl FnOnce(&str), call: impl FnOnce()) -> Seen {
         let mut stage = self.stage.lock();
         let seen = stage.0.as_mut().and_then(|s| Some((s.view()?, s.pause())));
         let Some((mut view, pause)) = seen else { return Seen::Over };
@@ -72,13 +108,30 @@ impl Screen {
             if new != last.title {
                 title(new);
             }
-            *last = Last { text, title: new.to_owned(), number: last.number + 1 };
+            let calls = view["calls"].as_u64().unwrap_or(0);
+            if calls > last.calls {
+                call();
+            }
+            *last = Last { text, title: new.to_owned(), calls, number: last.number + 1 };
         }
         if known == last.number {
             return Seen::Same(pause);
         }
         view["number"] = last.number.into();
         Seen::New(view.to_string())
+    }
+
+    fn leave(&self, window: &WebviewWindow) {
+        let place = || {
+            let (at, size) = (window.outer_position()?, window.inner_size()?.to_logical(window.scale_factor()?));
+            let place =
+                Place { x: at.x, y: at.y, width: size.width, height: size.height, maximized: window.is_maximized()? };
+            // While it is minimized it is nowhere.
+            Ok::<_, tauri::Error>(Some(place).filter(|p| p.is_on(screens(window))))
+        };
+        if let (Ok(Some(place)), Some(stage)) = (place(), &mut self.stage.lock().0) {
+            stage.leave(place);
+        }
     }
 }
 
@@ -91,11 +144,14 @@ async fn look(window: WebviewWindow, screen: State<'_, Arc<Screen>>, known: u64)
         let _ = window.show();
         let _ = window.set_focus();
     }
+    // Does nothing if the window is in front.
+    let call = || drop(window.request_user_attention(Some(UserAttentionType::Informational)));
     loop {
-        match screen.look(known, |title| drop(window.set_title(title))) {
+        match screen.look(known, |title| drop(window.set_title(title)), call) {
             Seen::New(text) => return Ok(Response::new(text)),
             Seen::Same(pause) => drop(tokio::time::timeout(pause, screen.acted.notified()).await),
             Seen::Over => {
+                screen.leave(&window);
                 // Not `exit`: that ends the program on the spot if the window is gone already.
                 let _ = window.destroy();
                 return Err("closing".into());
@@ -134,6 +190,12 @@ pub fn show(stage: Box<dyn Stage>, options: Options, ready: impl FnOnce(&Webview
         .invoke_handler(tauri::generate_handler![look, act, countries])
         .build(tauri::generate_context!())?;
     let window = window(app.handle(), options)?;
+    let (closing, on) = (window.clone(), screen.clone());
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { .. } = event {
+            on.leave(&closing);
+        }
+    });
     ready(&window);
     app.run_return(|_, _| {});
     // Says goodbye to the server, which must not wait for whoever else holds on to it.
@@ -141,8 +203,12 @@ pub fn show(stage: Box<dyn Stage>, options: Options, ready: impl FnOnce(&Webview
     Ok(())
 }
 
+fn screens(window: &WebviewWindow) -> Vec<[i32; 4]> {
+    window.available_monitors().unwrap_or_default().iter().map(edges).collect()
+}
+
 fn window(app: &AppHandle, options: Options) -> tauri::Result<WebviewWindow> {
-    let (width, height) = options.size;
+    let (width, height) = options.place.map_or(options.size, |p| (p.width, p.height));
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
         .title("CRATE")
         .inner_size(width, height)
@@ -154,11 +220,18 @@ fn window(app: &AppHandle, options: Options) -> tauri::Result<WebviewWindow> {
         // The page is all there is.
         .on_navigation(|url| url.host_str() == Some("tauri.localhost"))
         .general_autofill_enabled(false);
-    match options.smallest {
+    let window = match options.smallest {
         Some((width, height)) => window.min_inner_size(width, height),
         None => window.decorations(false).shadow(true).resizable(false).center(),
     }
-    .build()
+    .build()?;
+    if let Some(place) = options.place.filter(|p| p.maximized || p.is_on(screens(&window))) {
+        window.set_position(PhysicalPosition::new(place.x, place.y))?;
+        if place.maximized {
+            window.maximize()?;
+        }
+    }
+    Ok(window)
 }
 
 /// For what WebView2 keeps of each window, which is of no use to anybody.
@@ -169,4 +242,18 @@ pub fn folder() -> PathBuf {
 /// Whether Windows has what the window needs. Only very old ones do not.
 pub fn possible() -> bool {
     tauri::webview_version().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_does_not_open_where_nobody_sees_it() {
+        let screens = [[0, 0, 1920, 1080], [-1280, 100, 0, 900]];
+        let there = |x, y| Place { x, y, width: 420.0, height: 640.0, maximized: false }.is_on(screens);
+        assert!(there(0, 0) && there(-8, -8) && there(1500, 900) && there(-1280, 100));
+        assert!(!there(-1280, 0) && !there(1900, 50) && !there(100, 1080) && !there(-32_000, -32_000));
+        assert!(!there(i32::MAX, i32::MAX) && !there(i32::MIN, i32::MIN));
+    }
 }

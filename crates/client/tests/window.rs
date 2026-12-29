@@ -4,13 +4,14 @@
 use acre_client::codec::{Encoder, PACKET};
 use acre_client::config::{Activation, Config};
 use acre_client::country::Shown;
+use acre_client::gui::Stage;
 use acre_client::net::{Network, IDENTITY_CHANGED};
 use acre_client::state::{Link, Shared, State};
 use acre_client::update::{Progress, Status as Update};
 use acre_client::window::App;
 use acre_client::{gui, install, setup};
 use acre_dummy::{endpoint, Dummy};
-use acre_proto::{Country, Order, Quality, Status, ToClient, ToServer, Voice};
+use acre_proto::{Country, Order, Quality, Said, Status, ToClient, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
 use acre_update::Version;
 use serde_json::{json, Value};
@@ -26,7 +27,7 @@ use page::Page;
 /// Where WebView2 keeps its files during the tests.
 fn window(size: (f64, f64)) -> gui::Options {
     let folder = std::env::temp_dir().join(format!("crate-window-{}", std::process::id()));
-    gui::Options { size, smallest: Some((100.0, 100.0)), theme: None, folder }
+    gui::Options { size, smallest: Some((100.0, 100.0)), place: None, theme: None, folder }
 }
 
 /// Something with a name, as screen readers see it.
@@ -127,7 +128,7 @@ impl Robot {
         soon(&format!("something called {name:?}"), || {
             let mut all: Vec<_> = things(&self.page).into_iter().filter(|t| t.name == name).collect();
             all.sort_by_key(|t| match t.role.as_str() {
-                "group" => 2,
+                "group" | "dialog" => 2,
                 "StaticText" | "LabelText" | "generic" | "heading" => 1,
                 _ => 0,
             });
@@ -175,8 +176,10 @@ impl Robot {
 
     fn click_until(&self, name: &str, expected: &str) {
         soon(expected, || {
-            if !self.there(expected) && self.there(name) {
-                self.click(name);
+            // It may go at any moment, because of the click before.
+            let button = things(&self.page).into_iter().find(|t| t.name == name && t.role == "button");
+            if let Some(place) = button.and_then(|b| self.place_of(&b)) {
+                self.press(place, "left", 1);
             }
             self.there(expected).then_some(())
         });
@@ -308,7 +311,7 @@ fn an_evening() {
     say(2, ToServer::Status(Status { sound_muted: true, ..Status::default() }));
 
     let ann = Robot::new(Config { password: "sesame".into(), country: Shown::Nothing, ..Config::default() });
-    for text in ["No push-to-talk key yet", "Waiting for Arma 3", "Not talking"] {
+    for text in ["No push-to-talk key yet", "Waiting for Arma 3", "Push to talk"] {
         ann.sees(text);
     }
     ann.click("Connect"); // not possible without a name
@@ -432,7 +435,9 @@ fn every_setting() {
     ann.type_into("Password", "a test");
     ann.until("the password", |c| c.password == "a test");
     ann.click("Settings");
+    ann.click("General");
     ann.sees(&format!("CRATE {}", acre_update::CURRENT));
+    ann.click("Audio");
     ann.sees("Unplugged (using default)");
     ann.choose("Microphone", "Windows default");
     ann.until("the microphone", |c| c.microphone.is_none());
@@ -446,11 +451,17 @@ fn every_setting() {
         ("Move to the ACRE channel when Arma connects", |c| c.follow_game),
         ("Install updates automatically", |c| c.automatic_updates),
     ] {
+        ann.click(if label.contains("Arma") || label.contains("updates") { "General" } else { "Audio" });
         let before = value(&ann.config());
         assert_eq!(before, label != "Remove echo", "{label}");
         ann.click(label);
         ann.until(label, |c| value(c) != before);
+        if label == "Automatic volume" {
+            // Moves the others down.
+            ann.sees("Mic volume");
+        }
     }
+    ann.click("Audio");
     ann.slide("Voice volume", 0.0);
     ann.until("silence", |c| c.volume < 0.1);
     ann.slide("Mic volume", 1.0);
@@ -464,6 +475,7 @@ fn every_setting() {
         ann.sees(&format!("{}%", share * 100.0));
     }
 
+    ann.click("Talking");
     ann.click("Voice activation");
     ann.until("voice activation", |c| c.activation == Activation::Voice);
     ann.slide("Sensitivity", 1.0);
@@ -499,6 +511,7 @@ fn every_setting() {
     ann.click("Clear");
     ann.until("no key", |c| c.talk_key.is_none() && c.mute_sound_key == Some(86));
 
+    ann.click("General");
     ann.choose("Flag", "Albania");
     ann.until("a flag", |c| c.country == Shown::Chosen("AL".into()));
     ann.choose("Flag", "None");
@@ -515,7 +528,7 @@ fn every_setting() {
         ann.sees(text);
     }
     ann.click("Close settings");
-    ann.misses("Remove background noise");
+    ann.misses("Install updates automatically");
 }
 
 #[test]
@@ -718,6 +731,20 @@ fn installing(results: std::sync::mpsc::Receiver<anyhow::Result<PathBuf>>) -> Pa
     Page::open(Box::new(setup::Window::new(results)), window((300.0, 320.0)), (300, 320))
 }
 
+/// Others may have the same title.
+fn window_of(process: u32, title: &[u16]) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+    let none = std::ptr::null_mut();
+    let mut window = none;
+    loop {
+        window = unsafe { FindWindowExW(none, window, std::ptr::null(), title.as_ptr()) };
+        let mut owner = 0;
+        if window.is_null() || (unsafe { GetWindowThreadProcessId(window, &mut owner) } != 0 && owner == process) {
+            return Some(window).filter(|w| !w.is_null());
+        }
+    }
+}
+
 /// The real program, with folders and pipes of its own.
 #[test]
 fn installs_starts_and_removes_itself() {
@@ -742,6 +769,9 @@ fn installs_starts_and_removes_itself() {
     assert!(first.wait().unwrap().success());
     let program = root.join("CRATE").join(install::PROGRAM);
     assert!(program.exists() && root.join("CRATE.lnk").exists());
+    soon("what it has started", || install::show_running(&program).then_some(()));
+    install::close_running(&program);
+    assert!(!install::show_running(&program), "it did not close");
     let settings = root.join("settings/crate-voice");
     std::fs::create_dir_all(&settings).unwrap();
     let config = format!("server = \"{server}\"\nname = \"Ann\"\npassword = \"sesame\"\n");
@@ -759,8 +789,14 @@ fn installs_starts_and_removes_itself() {
     std::fs::remove_dir(&text).unwrap();
     // It has to be recognised whatever the server is called.
     let title: Vec<u16> = "CRATE - Our server\0".encode_utf16().collect();
-    let window = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr()) };
-    assert!(!window.is_null(), "the title");
+    let window = soon("the title", || window_of(second.id(), &title));
+    // Starting it again only brings it back.
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_MINIMIZE};
+    unsafe { ShowWindow(window, SW_MINIMIZE) };
+    assert!(unsafe { IsIconic(window) } != 0);
+    assert!(run(&program, &[]).wait().unwrap().success());
+    assert!(second.try_wait().unwrap().is_none(), "one is enough");
+    soon("the window", || (unsafe { IsIconic(window) } == 0).then_some(()));
 
     // Installing over it closes it first.
     assert!(run(&setup, &["--quiet"]).wait().unwrap().success());
@@ -770,6 +806,9 @@ fn installs_starts_and_removes_itself() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(second.wait().unwrap().success());
+    // Where it was, for the next time.
+    let place = Config::load(&settings.join("config.toml")).0.window.expect("a place");
+    assert!((place.width - 420.0).abs() < 2.0 && !place.maximized, "{place:?}");
     assert!(run(&program, &["--uninstall", "--quiet"]).wait().unwrap().success());
     assert!(!root.join("CRATE").exists() && !root.join("CRATE.lnk").exists());
     clear(&root);
@@ -969,8 +1008,7 @@ fn the_server_may_allow_only_push_to_talk() {
     assert!(!ann.there("No push-to-talk key yet"));
     ann.click("Connect");
     ann.sees("Disconnect");
-    ann.sees("No push-to-talk key yet");
-    ann.click("Settings");
+    ann.click("No push-to-talk key yet: choose one in Settings.");
     ann.sees("This server allows only push to talk.");
     ann.click("Voice activation");
     ann.click("Push to talk");
@@ -1026,6 +1064,11 @@ fn a_new_page_misses_nothing() {
         ann.state.lock().microphone_muted = n % 2 == 0;
         ann.sees(if n % 2 == 0 { "Mic is off" } else { "Mute mic" });
     }
+    // Nobody writes in the new one yet, so the keys are for talking again.
+    ann.click("Your name");
+    soon("writing", || ann.state.lock().typing.then_some(()));
+    ann.page.reload();
+    soon("no more writing", || (!ann.state.lock().typing).then_some(()));
 }
 
 #[test]
@@ -1074,6 +1117,7 @@ fn administrators_kick_and_ban() {
     ann.escape();
 
     ann.click("Settings");
+    ann.click("Admin");
     ann.type_into("Administrator password", "bass");
     ann.click("Log in");
     ann.sees("Wrong administrator password.");
@@ -1140,4 +1184,177 @@ fn administrators_kick_and_ban() {
     let id = ann.state.lock().online().unwrap().id;
     runtime.block_on(dan.say(&ToServer::Order(Order::Kick { id, reason: String::new() }))).unwrap();
     ann.sees("Dan kicked you from this server.");
+}
+
+/// Everything written that arrives: for whom, and the text.
+fn written(runtime: &Runtime, who: &mut Dummy) -> (Option<u16>, String) {
+    let said = who.wait(|m| if let ToClient::Said(s) = m { Some((s.to, s.text.clone())) } else { None });
+    runtime.block_on(said).unwrap()
+}
+
+#[test]
+fn people_write_to_each_other() {
+    static VISITED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let runtime = Runtime::new().unwrap();
+    let mut channels = named(&[("Lobby", ""), ("ACRE", "")]);
+    channels[1].symbol = "📻".into();
+    let (server, _stop) = run(&runtime, acre_server::Config { channels, ..rules() });
+    let mut bob = join(&runtime, server, "Bob");
+    let write = |who: &mut Dummy, to, text: &str| {
+        runtime.block_on(who.say(&ToServer::Say { to, text: text.into() })).unwrap();
+    };
+    runtime.block_on(bob.say(&ToServer::ReadsChat)).unwrap();
+    write(&mut bob, None, "Slots are open");
+    written(&runtime, &mut bob);
+
+    let config =
+        Config { name: "Ann".into(), server: server.to_string(), password: "sesame".into(), ..Config::default() };
+    let state = State::new(config, None).shared();
+    let mut app =
+        App::new("nothing.exe".into(), state.clone(), Network::new(state.clone()).unwrap(), Update::default());
+    app.browse = |address| VISITED.lock().unwrap().push(address.to_owned());
+    let ann =
+        Robot { page: Page::open(Box::new(app), window((420.0, 640.0)), (420, 700)), state, update: Update::default() };
+    ann.click("Connect");
+    ann.sees("Bob");
+    let count = |what: &str| ann.page.ask(&format!("document.querySelectorAll('{what}').length"));
+    let id = ann.state.lock().online().unwrap().id;
+
+    // What was there before is no news.
+    soon("the first message", || (ann.state.lock().chat.channel.lines.len() == 1).then_some(()));
+    assert!(ann.there("Chat") && !ann.there("new)"));
+    write(&mut bob, None, "Radio plan:\nAlpha 1\nBravo 2");
+    ann.sees("Chat (1 new)");
+    ann.click("Chat (1 new)");
+    ann.sees("Slots are open");
+    ann.sees("Radio plan:");
+    soon("it to be read", || (ann.state.lock().chat.channel.unread == 0).then_some(()));
+    assert_eq!((count(".message"), count(".by")), (json!(2), json!(1)), "one after the other, one name");
+
+    // Writing: letters are no keys to talk with then.
+    soon("the focus", || ann.state.lock().typing.then_some(()));
+    written(&runtime, &mut bob);
+    ann.enter();
+    ann.write("I take");
+    let line = json!({ "type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r", "modifiers": 8 });
+    ann.page.call("Input.dispatchKeyEvent", line);
+    ann.write("Alpha");
+    ann.enter();
+    assert_eq!(written(&runtime, &mut bob), (None, "I take\nAlpha".into()));
+    soon("our own message", || (count(".message.mine") == 1).then_some(()));
+    assert_eq!(ann.page.ask("document.querySelector('textarea').value"), "");
+
+    // Addresses open in the browser, and only those of pages.
+    write(&mut bob, None, "See https://example.org/a?b=1. Not <b>this</b> file:///c:/x.exe");
+    ann.click("https://example.org/a?b=1");
+    soon("the browser", || (*VISITED.lock().unwrap() == ["https://example.org/a?b=1"]).then_some(()));
+    assert_eq!((count(".message a"), count(".message b")), (json!(1), json!(0)));
+    for bad in ["file:///c:/windows/system32/calc.exe", "calculator:", "javascript:alert(1)", "\\\\\\\\server\\\\x", ""]
+    {
+        ann.page.ask(&format!("__TAURI_INTERNALS__.invoke('act', {{ action: {{ open_link: \"{bad}\" }} }})"));
+    }
+    assert_eq!(VISITED.lock().unwrap().len(), 1);
+
+    // In private. What is not finished yet stays with its conversation.
+    ann.click("Message to Lobby");
+    ann.write("half a");
+    write(&mut bob, Some(id), "psst");
+    ann.sees("Bob (1 new)");
+    ann.click("Bob (1 new)");
+    ann.sees("psst");
+    ann.sees("Message to Bob");
+    ann.misses("Slots are open");
+    ann.write("yes?");
+    ann.click("Send");
+    let private = |who: &mut Dummy| soon("an answer", || Some(written(&runtime, who)).filter(|w| w.1 == "yes?"));
+    assert_eq!(private(&mut bob).0, Some(bob.id));
+    ann.press(ann.place("Lobby"), "left", 1);
+    ann.sees("Slots are open");
+    assert_eq!(ann.page.ask("document.querySelector('textarea').value"), "half a");
+    ann.click("Close Bob");
+    ann.misses("Close Bob");
+
+    // Back to the channels, and from there to somebody.
+    ann.click("Chat");
+    ann.misses("Slots are open");
+    soon("no more writing", || (!ann.state.lock().typing).then_some(()));
+    ann.right_click("Bob");
+    ann.click("Message");
+    ann.sees("Message to Bob");
+    ann.click("Close Bob");
+    ann.sees("Message to Lobby");
+    // Settings are on top of it, and Chat brings it back.
+    ann.click("Settings");
+    ann.sees("Close settings");
+    ann.click("Chat");
+    ann.sees("Message to Lobby");
+
+    ann.page.ask("dispatchEvent(new Event('focus'))");
+
+    // With more room there is no need to choose.
+    ann.page.resize(900, 700);
+    ann.misses("Chat (");
+    soon("both", || (count(".both .channels") == 1 && count(".both .lines") == 1).then_some(()));
+    ann.click("Settings");
+    soon("settings beside the channels", || {
+        (count(".both .channels") == 1 && count(".both .settings") == 1).then_some(())
+    });
+    let row = "[...document.querySelectorAll('.person')].find((p) => p.textContent.includes('Bob'))";
+    ann.page.ask(&format!("{row}.dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true }}))"));
+    ann.sees("Message to Bob");
+    ann.misses("Close settings");
+
+    // Somebody who has gone cannot be written to; what they wrote stays, with its day.
+    let old = Said { from: bob.id, name: "Bob".into(), to: Some(id), at: 86_400, old: false, text: "long ago".into() };
+    ann.state.lock().chat.add(old, id, None);
+    ann.sees("long ago");
+    assert!(ann.page.ask("document.querySelector('time').textContent").as_str().unwrap().contains(['1', '2']));
+    drop(bob);
+    soon("nobody to write to", || (ann.page.ask("document.querySelector('textarea').disabled") == true).then_some(()));
+    ann.state.lock().say(Some("Bob"), "still there?".into());
+    ann.sees("Bob is not here any more.");
+
+    // Another channel has a conversation of its own.
+    ann.click("Lobby");
+    ann.double_click("ACRE");
+    ann.click("ACRE");
+    ann.misses("Slots are open");
+    ann.click("Disconnect");
+    ann.sees("Your name");
+    assert!(ann.state.lock().chat.people.is_empty());
+}
+
+#[test]
+fn a_server_without_chat_shows_none() {
+    let runtime = Runtime::new().unwrap();
+    let (server, _stop) = run(&runtime, acre_server::Config { chat: false, ..rules() });
+    let _bob = join(&runtime, server, "Bob");
+    let config =
+        Config { name: "Ann".into(), server: server.to_string(), password: "sesame".into(), ..Config::default() };
+    let ann = Robot::new(config);
+    ann.state.lock().say(None, "nobody hears this".into());
+    ann.click("Connect");
+    ann.sees("Bob");
+    ann.right_click("Bob");
+    ann.sees("Volume of Bob");
+    assert!(!ann.there("Chat") && !ann.there("Message"));
+}
+
+#[test]
+fn a_window_opens_where_it_was() {
+    let state = State::new(Config::default(), None).shared();
+    let mut app =
+        App::new("nothing.exe".into(), state.clone(), Network::new(state.clone()).unwrap(), Update::default());
+    let place = |x, maximized| gui::Place { x, y: 20, width: 500.0, height: 600.0, maximized };
+    app.leave(place(10, false));
+    app.leave(place(-8, true));
+    assert_eq!(state.lock().config.window, Some(place(10, true)), "for when it is made smaller again");
+    app.leave(place(30, false));
+    assert_eq!(state.lock().config.window, Some(place(30, false)));
+    let options = gui::Options { place: Some(place(30, true)), ..window((420.0, 640.0)) };
+    let page = Page::open(Box::new(app), options, (420, 640));
+    let size = page.window.inner_size().unwrap().to_logical::<f64>(page.window.scale_factor().unwrap());
+    assert!((size.width - 500.0).abs() < 2.0, "{size:?}");
+    drop(page);
+    assert_eq!(state.lock().config.window, Some(place(30, false)), "not where nobody would find it");
 }

@@ -10,6 +10,11 @@ export const h = (tag, props, ...inside) => ({
 /** Leaves out what is not there. */
 const there = (list) => list.flat(Infinity).filter((d) => d !== null && d !== undefined && d !== false);
 
+/** Whether what is drawn is older than what somebody has done here: then what they typed,
+ *  moved or switched stays, until there is something newer. */
+let old = false;
+export const isOld = (is) => { old = is; };
+
 const DRAWN = Symbol("drawn");
 const IN_SVG = "http://www.w3.org/2000/svg";
 
@@ -17,7 +22,7 @@ function change(element, name, value, before) {
   if (name === "key" || name === "born") return;
   if (name === "value" || name === "checked") {
     // What somebody is typing or dragging is newer than what we know.
-    const busy = element === document.activeElement && name === "value" && element.tagName === "INPUT";
+    const busy = old || (element === document.activeElement && name === "value" && element.tagName === "INPUT");
     if (!(busy && before !== undefined) && element[name] !== value) element[name] = value;
   } else if (value === before) {
     return;

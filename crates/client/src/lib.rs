@@ -2,6 +2,7 @@
 
 pub mod arma;
 pub mod audio;
+pub mod chat;
 pub mod codec;
 pub mod config;
 #[cfg(windows)]

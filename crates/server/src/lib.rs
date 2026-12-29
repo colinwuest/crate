@@ -18,7 +18,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -41,6 +41,8 @@ pub struct Config {
     pub voice_kbps: u32,
     /// If not, everyone has to push to talk.
     pub voice_activation: bool,
+    /// Whether people can write to each other.
+    pub chat: bool,
     /// The first channel is where people arrive.
     pub channels: Vec<ChannelConfig>,
 }
@@ -69,6 +71,7 @@ impl Default for Config {
             automatic_updates: true,
             voice_kbps: 96,
             voice_activation: true,
+            chat: true,
             channels: vec![channel("Lobby"), channel("ACRE")],
         }
     }
@@ -176,7 +179,15 @@ struct Peer {
     machines: Vec<MachineId>,
     control: mpsc::Sender<Bytes>,
     connection: Connection,
+    /// Whether they know what a written message is, and how many more they may send.
+    reads_chat: bool,
+    writing: Allowance,
 }
+
+/// What was written in one channel lately, and by whom. It is never put on disk.
+type Talk = VecDeque<(u16, Bytes)>;
+/// So many messages are kept for those who come later.
+const TALK: usize = 50;
 
 struct Shared {
     config: Config,
@@ -187,6 +198,8 @@ struct Shared {
     bans: Mutex<Bans>,
     /// Who left last, as they can still be banned.
     gone: Mutex<VecDeque<(User, Vec<MachineId>)>>,
+    /// By channel.
+    talk: Mutex<HashMap<u16, Talk>>,
 }
 
 impl Shared {
@@ -222,6 +235,8 @@ impl Shared {
     fn remove(&self, peers: &mut BTreeMap<u16, Peer>, id: u16, why: Option<String>) {
         let Some(peer) = peers.remove(&id) else { return };
         if let Some(why) = why {
+            // Nobody who comes later has to read what they wrote.
+            self.talk.lock().values_mut().for_each(|t| t.retain(|(from, _)| *from != id));
             Self::tell(&peer, &encode(&ToClient::Dismissed(why)));
             tokio::spawn(async move {
                 // They hang up when they have read it.
@@ -233,6 +248,43 @@ impl Shared {
         let mut gone = self.gone.lock();
         gone.truncate(31);
         gone.push_front((peer.user, peer.machines));
+    }
+
+    /// What was written before somebody came to a channel.
+    fn catch_up(&self, peer: &Peer) {
+        if peer.reads_chat {
+            let talk = self.talk.lock();
+            talk.get(&peer.user.channel).into_iter().flatten().for_each(|(_, m)| Self::tell(peer, m));
+        }
+    }
+
+    fn pass_on(&self, peers: &mut BTreeMap<u16, Peer>, id: u16, to: Option<u16>, text: &str) {
+        let text = tidy_said(text);
+        let Some(me) = peers.get_mut(&id).filter(|p| p.reads_chat && !text.is_empty()) else { return };
+        let notice = |text: &str| encode(&ToClient::Notice(text.into()));
+        if !me.writing.take(1.0) {
+            return Self::tell(me, &notice("Not sent: too many messages at once."));
+        }
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let said = |old| Said { from: id, name: me.user.name.clone(), to, at, old, text: text.clone() };
+        let message = encode(&ToClient::Said(said(false)));
+        let channel = me.user.channel;
+        let Some(to) = to else {
+            let mut talk = self.talk.lock();
+            let talk = talk.entry(channel).or_default();
+            if talk.len() == TALK {
+                talk.pop_front();
+            }
+            talk.push_back((id, encode(&ToClient::Said(said(true)))));
+            let there = |p: &&Peer| p.reads_chat && p.user.channel == channel;
+            return peers.values().filter(there).for_each(|p| Self::tell(p, &message));
+        };
+        let me = &peers[&id];
+        match peers.get(&to).filter(|_| to != id) {
+            Some(p) if p.reads_chat => [p, me].into_iter().for_each(|p| Self::tell(p, &message)),
+            Some(_) => Self::tell(me, &notice("Not sent: their CRATE is too old for messages.")),
+            None => Self::tell(me, &notice("Not sent: they have left.")),
+        }
     }
 
     fn everyone(peers: &BTreeMap<u16, Peer>, message: &ToClient) {
@@ -299,6 +351,7 @@ impl Server {
                 doorman: Default::default(),
                 bans: Default::default(),
                 gone: Default::default(),
+                talk: Default::default(),
             }),
         })
     }
@@ -707,7 +760,16 @@ fn admit(
     let name = std::iter::once(name.clone()).chain((1..).map(|i| format!("{name} ({i})"))).find(|n| !taken(n)).unwrap();
     let user = User { id, name, channel: 0, status: Status::default(), admin: false };
     let about = Person { id, country: None, quality: None };
-    let peer = Peer { user: user.clone(), about, news: false, machines, control, connection: connection.clone() };
+    let peer = Peer {
+        user: user.clone(),
+        about,
+        news: false,
+        machines,
+        control,
+        connection: connection.clone(),
+        reads_chat: false,
+        writing: Allowance::new(0.5, 8.0),
+    };
     Shared::everyone(peers, &ToClient::Joined(user.clone()));
     let welcome = ToClient::Welcome {
         id,
@@ -721,7 +783,7 @@ fn admit(
         users: peers.values().map(|p| p.user.clone()).chain([user]).collect(),
         people: peers.values().map(|p| p.about).collect(),
     };
-    Shared::tell(&peer, &encode_welcome(&welcome));
+    Shared::tell(&peer, &encode_welcome(&welcome, Abilities { short_packets: true, chat: shared.config.chat }));
     peers.insert(id, peer);
     Ok(id)
 }
@@ -822,6 +884,7 @@ fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Resul
             }
             me.user.channel = channel;
             Shared::everyone(peers, &ToClient::Moved { id, channel });
+            shared.catch_up(&peers[&id]);
         }
         ToServer::Status(status) => {
             if me.user.status != status {
@@ -858,6 +921,12 @@ fn handle(shared: &Shared, id: u16, address: IpAddr, message: ToServer) -> Resul
             };
             Shared::tell(me, &encode(&ToClient::Notice(problem.into())));
         }
+        ToServer::ReadsChat => {
+            if shared.config.chat && !std::mem::replace(&mut me.reads_chat, true) {
+                shared.catch_up(me);
+            }
+        }
+        ToServer::Say { to, text } => shared.pass_on(peers, id, to, &text),
         ToServer::Order(order) => {
             drop(guard);
             administer(shared, id, order);

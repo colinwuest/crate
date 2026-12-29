@@ -23,6 +23,9 @@ pub const MAX_REQUEST: usize = 4096;
 pub const MAX_NAME: usize = 40;
 pub const MAX_REASON: usize = 200;
 pub const MAX_PLUGIN_TEXT: usize = 1024;
+/// Characters and lines in one written message.
+pub const MAX_SAID: usize = 500;
+pub const MAX_LINES: usize = 20;
 /// The one refusal worth waiting out.
 pub const FULL: &str = "The server is full.";
 /// Largest Opus payload accepted in one voice packet.
@@ -154,6 +157,21 @@ pub struct Rules {
     pub administrators: bool,
 }
 
+/// What somebody wrote.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct Said {
+    pub from: u16,
+    /// Of the one who wrote it, who may have left since.
+    pub name: String,
+    /// For whom; without that, for the channel one is in.
+    pub to: Option<u16>,
+    /// Seconds since 1970.
+    pub at: u64,
+    /// From before one came here.
+    pub old: bool,
+    pub text: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub enum ToServer {
     /// Has to stay the first, and to begin with the version.
@@ -177,6 +195,14 @@ pub enum ToServer {
     Admin(String),
     /// Only from administrators.
     Order(Order),
+    /// Asks for what is written, as clients from before CRATE 0.3 do not know it. This and
+    /// the next only to servers that have said they take it.
+    ReadsChat,
+    /// To one person, or to the channel one is in.
+    Say {
+        to: Option<u16>,
+        text: String,
+    },
 }
 
 /// What administrators can do.
@@ -228,6 +254,8 @@ pub enum ToClient {
     Bans(Vec<Ban>),
     /// Why one has to leave.
     Dismissed(String),
+    /// Only to those who asked for it.
+    Said(Said),
 }
 
 pub fn encode<T: Serialize>(message: &T) -> Bytes {
@@ -243,20 +271,30 @@ pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream, limit:
     receive_bytes(stream, limit).await?.map(|b| decode(&b)).transpose()
 }
 
-/// How a server since 0.2.2 lets somebody in: it adds that voices may come in packets of
-/// 10 ms, which are twice as many. Clients from before ignore that.
-pub fn encode_welcome(welcome: &ToClient) -> Bytes {
-    encode(&(welcome, true))
+/// What a server can do that not all of the same version can.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Abilities {
+    /// Voices may come in packets of 10 ms, which are twice as many. Since 0.2.2.
+    pub short_packets: bool,
+    /// People can write to each other. Since 0.3, unless switched off.
+    pub chat: bool,
 }
 
-/// Reads the answer to a greeting, and whether the server takes packets of 10 ms.
-pub async fn receive_answer(stream: &mut quinn::RecvStream) -> Result<Option<(ToClient, bool)>> {
+/// How a server lets somebody in: it adds what it can do. Clients read as much of that as
+/// they know, and ignore the rest.
+pub fn encode_welcome(welcome: &ToClient, can: Abilities) -> Bytes {
+    encode(&(welcome, can.short_packets, can.chat))
+}
+
+/// Reads the answer to a greeting, and what the server can do.
+pub async fn receive_answer(stream: &mut quinn::RecvStream) -> Result<Option<(ToClient, Abilities)>> {
     receive_bytes(stream, MAX_MESSAGE).await?.map(|b| decode_answer(&b)).transpose()
 }
 
-fn decode_answer(body: &[u8]) -> Result<(ToClient, bool)> {
+fn decode_answer(body: &[u8]) -> Result<(ToClient, Abilities)> {
     let (answer, more) = postcard::take_from_bytes(body).context("malformed message")?;
-    Ok((answer, more.first() == Some(&1)))
+    let can = |i: usize| more.get(i) == Some(&1);
+    Ok((answer, Abilities { short_packets: can(0), chat: can(1) }))
 }
 
 /// Reads a client's first message. From another version, only that is certain.
@@ -353,6 +391,12 @@ pub fn tidy(name: &str, most: usize) -> String {
     name.trim_end().to_owned()
 }
 
+/// And for a written message, which keeps its lines.
+pub fn tidy_said(text: &str) -> String {
+    let lines: Vec<_> = text.trim().lines().take(MAX_LINES).map(|l| tidy(l, MAX_SAID)).collect();
+    lines.join("\n").chars().take(MAX_SAID).collect::<String>().trim().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,10 +421,15 @@ mod tests {
     #[test]
     fn short_packets_only_where_they_are_welcome() {
         let answer = ToClient::Notice("in".into());
-        let new = encode_welcome(&answer);
-        assert_eq!(decode_answer(&new[4..]).unwrap(), (answer.clone(), true));
-        assert_eq!(decode::<ToClient>(&new[4..]).unwrap(), answer, "as CRATE 0.2.1 reads it");
-        assert_eq!(decode_answer(&encode(&answer)[4..]).unwrap(), (answer, false), "from a server of 0.2.1");
+        let can = |short_packets, chat| Abilities { short_packets, chat };
+        for chat in [true, false] {
+            let new = encode_welcome(&answer, can(true, chat));
+            assert_eq!(decode_answer(&new[4..]).unwrap(), (answer.clone(), can(true, chat)));
+            assert_eq!(decode::<ToClient>(&new[4..]).unwrap(), answer, "as CRATE 0.2.1 reads it");
+        }
+        let before = encode(&(&answer, true));
+        assert_eq!(decode_answer(&before[4..]).unwrap(), (answer.clone(), can(true, false)), "from one of 0.2.2");
+        assert_eq!(decode_answer(&encode(&answer)[4..]).unwrap(), (answer, can(false, false)), "from one of 0.2.1");
         assert!(decode_answer(&[]).is_err());
     }
 
@@ -411,6 +460,14 @@ mod tests {
         // Found by fuzzing: something invisible between two spaces kept both.
         assert_eq!(tidy_name("Zoë \u{200b} O'Neill"), "Zoë O'Neill");
         assert_eq!(tidy_name(&"x".repeat(1000)).len(), MAX_NAME);
+    }
+
+    #[test]
+    fn written_messages_keep_their_lines() {
+        assert_eq!(tidy_said("\n Alpha  152.5 \r\n\nBravo\t153\u{202e}\n "), "Alpha 152.5\n\nBravo 153");
+        assert_eq!(tidy_said(" \u{200b}\n\n "), "");
+        assert_eq!(tidy_said(&"x\n".repeat(500)).lines().count(), MAX_LINES);
+        assert_eq!(tidy_said(&"é".repeat(5000)).chars().count(), MAX_SAID);
     }
 
     #[test]

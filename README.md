@@ -31,6 +31,7 @@ written in Rust. The Arma mod stays exactly as it is.
   noise is removed; so is echo, for those with speakers instead of a headset.
 - **Shows how the connection is doing:** ping and packet loss, and signal bars next to
   every name.
+- **Text chat** for each channel and between two people. The server can turn it off.
 - **Reconnects by itself** and returns you to your channel.
 - **For those who run a server:** kick and ban, channels inside channels with symbols of
   their own, and limits on sound quality and voice activation.
@@ -53,14 +54,14 @@ written in Rust. The Arma mod stays exactly as it is.
 - Someone has to run the server. It is one small program; see the
   [server guide](docs/server.md). There is a Docker image for Linux.
 - The client needs 64-bit Windows 10 or 11, with Microsoft's WebView2, which nearly all have.
-- There is no text chat.
+- A client is for one server at a time. It remembers that one; there is no list of servers.
 
 ## Security
 
 | | How it works now |
 | --- | --- |
 | **On the way** | Everything between a client and the server, voices included, is encrypted with TLS 1.3 over QUIC. This cannot be turned off |
-| **At the server** | **There is no end-to-end encryption.** The server decrypts voices to pass them on, so whoever runs it could listen in. CRATE's server does not record or store them |
+| **At the server** | **There is no end-to-end encryption.** The server decrypts voices to pass them on, so whoever runs it could listen in. CRATE's server does not record or store them. The same goes for messages, private ones too; it keeps the last 50 of each channel in memory until it is restarted |
 | **Is it the right server?** | The client remembers the server's certificate from the first connection and refuses any other, as SSH does. The first connection itself is taken on trust |
 | **Who gets in** | Whoever has the server's password; channels can have their own. There are no accounts, so a name proves nothing. Without a password the server is open to all |
 | **Administrators** | Whoever has a second password can kick and ban. Bans go by digests of two ids of the PC, different for each server. A modified client can get around them |

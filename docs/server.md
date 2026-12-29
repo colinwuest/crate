@@ -51,6 +51,7 @@ check_for_updates = true     # look for new versions; see "Updating"
 automatic_updates = true     # and install them when nobody is in a mission
 voice_kbps = 96              # quality of voices, 24 to 160; see "Bandwidth"
 voice_activation = true      # false: everyone has to use push to talk
+chat = true                  # false: nobody can write messages
 
 [[channels]]                 # people arrive in the first channel
 name = "Lobby"
@@ -88,7 +89,7 @@ Flags do not, as they consist of two characters.
 
 ## Administrators
 
-Whoever enters the `admin_password` in CRATE's Settings, under *Administration*, is an
+Whoever enters the `admin_password` in CRATE's Settings, under *Admin*, is an
 administrator until they disconnect. A shield next to the name shows it to everyone. Use a
 different password from the one for joining, and keep it to a few people: administrators can
 also kick and ban each other. Without an `admin_password` there are none.
@@ -180,12 +181,17 @@ yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
 ## Security and privacy
 
 - Traffic between each player and the server is encrypted with TLS 1.3 (QUIC). It is
-  **not** end-to-end encrypted: whoever runs the server could listen in.
+  **not** end-to-end encrypted: whoever runs the server could listen in and read messages,
+  private ones too.
 - Clients remember the server's identity at the first connection and refuse a different
   one, as SSH does.
 - `server.toml` holds the passwords as plain text. Protect the folder.
 - `bans.toml` holds the names of banned people, the reasons, and the digests of their PCs.
   Of everyone else the server keeps nothing.
+- The last 50 messages of each channel stay in memory until the server is restarted, and whoever
+  enters the channel gets to read them. Those of people who are kicked or banned are
+  removed. Private messages are only passed on. None of them are written to a file or
+  to the server's output.
 - Everyone on the server sees each other's name, channel, chosen flag, ping and packet
   loss. Addresses are shown only in the server's own output.
 - **Guessing passwords:** after five wrong ones, an address has to wait, about 20 seconds
@@ -195,7 +201,8 @@ yours, run [`load`](../crates/dummy/examples/load.rs) on the same computer.
 - **Flooding:** an address can have ten connections waiting to get in, and half of the
   `max_users` seats (if everybody comes through one address, such as a relay, double
   `max_users`). With a crowd at the door, those who have waited longest have to leave. Whoever is in and
-  sends far too much is disconnected, and excess voice is dropped.
+  sends far too much is disconnected, and excess voice is dropped. A person can write eight
+  messages at once, then one every two seconds.
 - **Pretending to be someone else:** the server says who sent what, so nobody can speak or
   act as another. Invisible characters are removed from names. Names are not accounts,
   though: anyone with the password can call themselves anything that is not taken.

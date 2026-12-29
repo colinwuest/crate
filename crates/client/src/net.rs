@@ -115,6 +115,7 @@ impl Network {
         s.retry_at = None;
         s.problems.remove("connection");
         s.forget_admin_password();
+        s.chat = Default::default();
     }
 }
 
@@ -217,8 +218,8 @@ async fn session(state: &Shared) -> Result<()> {
     let machines = crate::machine::ids(&identity);
     send.write_all(&encode(&ToServer::Hello { version: VERSION, name, password, machines })).await?;
     let answer = tokio::time::timeout(Duration::from_secs(10), receive_answer(&mut incoming));
-    let (welcome, short_packets) = match answer.await?? {
-        Some((w @ ToClient::Welcome { .. }, short)) => (w, short),
+    let (welcome, can) = match answer.await?? {
+        Some((w @ ToClient::Welcome { .. }, can)) => (w, can),
         Some((ToClient::Refused(reason), _)) if reason == FULL => bail!(reason),
         Some((ToClient::Refused(reason), _)) => bail!(Final(reason)),
         _ => bail!("unexpected greeting from {server}"),
@@ -233,8 +234,8 @@ async fn session(state: &Shared) -> Result<()> {
             s.save_config();
         }
         s.problems.remove("connection");
-        s.voice_packet = if short_packets { codec::PACKET } else { codec::LONG_PACKET };
-        s.on_online(welcome, outbox, connection.clone());
+        s.voice_packet = if can.short_packets { codec::PACKET } else { codec::LONG_PACKET };
+        s.on_online(welcome, can.chat, outbox, connection.clone());
     }
 
     tokio::select! {

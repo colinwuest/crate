@@ -50,10 +50,15 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
   The number is how many people are there. Channels inside another are set in below it.
 - **People:** the line turns green while someone talks. Right-click a name to change how
   loud that person is for you.
+- **Chat:** the speech bubble at the bottom opens it, with a number if there is something new. In a
+  window made wide enough it is always there, beside the channels. The first tab is the channel
+  you are in. To write to one person, double-click the name, or right-click it and choose
+  *Message*. Enter sends, Shift+Enter starts a new line. Some servers have no chat.
 - **Icons:** a gamepad for people in the game, a crossed-out microphone or speaker for those
-  who muted themselves, a yellow speaker for those you silenced, a shield for administrators. The one at the bottom left
-  turns green while you talk, and shows whether you do so directly, on a radio or on the
-  intercom. Point at any icon to see what it means.
+  who muted themselves, a yellow speaker for those you silenced, a shield for administrators. Point at
+  any icon to see what it means.
+- **At the bottom:** your flag and name. While you talk the flag has a green ring, and below the
+  name it says whether you do so directly, on a radio or on the intercom.
 - **Flag:** the country set in that person's Windows. It is not worked out from the
   internet address. Choose another, or none, in Settings.
 - **Signal bars:** that person's own packet loss over the last half minute, or up to five
@@ -66,12 +71,16 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
   | Yellow | below 5% | and below 0.5% |
   | Red | 5% or more | or 0.5% or more |
 
+<img src="images/chat.png" width="780" alt="A wide window with the channels on the left and the chat on the right">
+
 The window is light or dark as chosen in Windows' settings, under *Personalisation*,
 *Colours*.
 
 ## Settings
 
 <img src="images/settings.png" width="400" alt="The settings page">
+
+They are in tabs: *Audio*, *Talking*, *General*, and *Admin* if the server has administrators.
 
 | Setting | |
 | --- | --- |
@@ -81,7 +90,7 @@ The window is light or dark as chosen in Windows' settings, under *Personalisati
 | Remove background noise | Such as fans and keyboards |
 | Remove echo | For speakers instead of a headset: others no longer hear themselves through your microphone. It removes what CRATE plays, not the game's own sound. Leave it off with a headset, as it delays your voice by 10 ms |
 | Talking | Push to talk, or voice activation with adjustable sensitivity. Some servers allow only push to talk |
-| Mute mic key, Mute sound key | Work while Arma is in front |
+| Mute mic key, Mute sound key | Work while Arma is in front. Letters and digits do nothing while you write in CRATE |
 | Flag | What others see next to your name |
 | Install updates automatically | Look for new versions and install them, see above |
 | Move to the ACRE channel when Arma connects | And back when it ends |
@@ -89,7 +98,7 @@ The window is light or dark as chosen in Windows' settings, under *Personalisati
 ACRE2's own options in Arma for global and premix volume apply too. Its option for
 switching channels has no effect; the setting here decides.
 
-If the server has administrators, there is also a field for their password. Entering it lets
+If the server has administrators, *Admin* has a field for their password. Entering it lets
 you kick and ban people by right-clicking their names; the
 [server guide](server.md#administrators) has the details. CRATE never saves this password.
 
@@ -106,7 +115,7 @@ normal preview there is no connection, and there are no radio clicks. To test al
 *Play in Multiplayer* in the editor.
 
 **"Another program already holds the connection to Arma."**
-TeamSpeak with the ACRE2 plugin, or a second copy of CRATE, is running. Close it.
+TeamSpeak with the ACRE2 plugin is running. Close it.
 
 **The push-to-talk key does nothing while Arma is in front.**
 Arma is probably running as administrator. Run CRATE as administrator too.
@@ -135,3 +144,7 @@ identity*. If not, somebody may be impersonating it.
 Your name, channel, flag, ping and packet loss, which everyone there sees; your internet
 address; and two digests that identify your PC, so that people can be banned. The digests are
 different for each server and do not reveal anything about the PC.
+
+Whoever runs the server could also listen in and read messages, private ones included. CRATE's
+server stores neither: it only remembers the last 50 messages of each channel until it is
+restarted, to show them to those who come later. Your client keeps none when you disconnect.

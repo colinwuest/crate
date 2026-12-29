@@ -30,6 +30,9 @@ fn main() -> tauri::Result<ExitCode> {
     // Restarted for an update: the one before is still saying goodbye.
     if let Some(before) = args.iter().skip_while(|a| *a != "--after").nth(1).and_then(|p| p.parse().ok()) {
         install::wait_for(before, Duration::from_secs(10));
+    } else if install::show_running(&program) {
+        // Only one can have the connection to Arma.
+        return Ok(ExitCode::SUCCESS);
     }
 
     let path = Config::prepare_folder().join("config.toml");
@@ -59,6 +62,7 @@ fn main() -> tauri::Result<ExitCode> {
         network.connect();
     }
     let update = update::start(state.clone(), program.clone(), releases);
+    let options = window::options(state.lock().config.window);
     let app = App::new(program, state, network, update);
-    gui::show(Box::new(app), window::options(), |_| {}).map(|()| ExitCode::SUCCESS)
+    gui::show(Box::new(app), options, |_| {}).map(|()| ExitCode::SUCCESS)
 }

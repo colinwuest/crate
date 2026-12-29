@@ -74,7 +74,7 @@ the same tests run there, too.
     cargo run -p acre-client --example scene -- main dark
 
 shows the window with an invented server and players in it, without Arma or a sound device.
-Others are `settings`, `strict` (settings where only push to talk is allowed), `login`, `connecting`, `trouble` and `setup`, each `light` or `dark`.
+Others are `wide` (with the chat), `settings`, `strict` (settings where only push to talk is allowed), `login`, `connecting`, `trouble` and `setup`, each `light` or `dark`.
 With a file name at the end it saves a picture. `tools/pictures.ps1` takes all those in
 `docs/images`, with the frame of the window.
 

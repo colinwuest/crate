@@ -30,6 +30,9 @@ impl Page {
         let (ready, window) = channel();
         let thread = std::thread::spawn(move || {
             let away = move |window: &WebviewWindow| {
+                if window.is_maximized().unwrap() {
+                    window.unmaximize().unwrap();
+                }
                 window.set_position(PhysicalPosition::new(-30_000, -30_000)).unwrap();
                 window.set_skip_taskbar(true).unwrap();
                 window.set_focusable(false).unwrap();

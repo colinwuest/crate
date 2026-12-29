@@ -63,9 +63,14 @@ pub fn start(state: Shared) {
     });
 }
 
+/// Whether a key is one that is needed for writing a text.
+fn writes(key: u16) -> bool {
+    matches!(key, 0x08 | 0x0d | 0x10 | 0x20..=0x28 | 0x2e | 0x30..=0x5a | 0x60..=0x6f | 0xa0 | 0xa1 | 0xba..=0xe2)
+}
+
 /// Does what the held keys mean. Takes and returns whether those for muting were down.
 fn act(s: &mut State, before: (bool, bool), is_down: impl Fn(u16) -> bool) -> (bool, bool) {
-    let held = |k: Option<u16>| k.is_some_and(&is_down);
+    let held = |k: Option<u16>| k.is_some_and(|k| !(s.typing && writes(k)) && is_down(k));
     let c = &s.config;
     let (talk, mic, sound) = (held(c.talk_key), held(c.mute_microphone_key), held(c.mute_sound_key));
     s.talk_key_down = talk;
@@ -99,6 +104,12 @@ mod tests {
         assert_eq!(now(&mut s, &[77, 78]), (false, true, true));
         assert_eq!(now(&mut s, &[]), (false, true, true));
         assert_eq!(now(&mut s, &[77]), (false, false, true));
+        // Not while they are letters of a message; others still do.
+        s.typing = true;
+        assert_eq!(now(&mut s, &[]), (false, false, true));
+        assert_eq!(now(&mut s, &[86, 77]), (false, false, true));
+        s.config.talk_key = Some(0x70);
+        assert_eq!(now(&mut s, &[0x70]), (true, false, true));
     }
 
     #[test]

@@ -26,11 +26,13 @@ most 4 KiB to the server and 256 KiB to the client.
 | `Quality` | Ping and packet loss as the client measures them |
 | `Admin` | The administrator password |
 | `Order` | From administrators: kick, ban, lift a ban |
+| `ReadsChat` | That one wants messages. Only to servers that offer a chat |
+| `Say` | A text of up to 500 characters and 20 lines, for the channel or one person |
 
 | Server to client | |
 | --- | --- |
 | `Refused` | Reason in words; the connection then closes |
-| `Welcome` | Own id, server name, rules for voices, channels, users. Since 0.2.2 followed by a byte, 1, if voices may come in packets of 10 ms |
+| `Welcome` | Own id, server name, rules for voices, channels, users. Since 0.2.2 followed by a byte, 1, if voices may come in packets of 10 ms, and later by another, 1, if there is a chat |
 | `Joined`, `Left`, `Moved`, `Status` | Changes to other users |
 | `Plugin` | With the sender's id, filled in by the server |
 | `Notice` | Text to show |
@@ -38,6 +40,7 @@ most 4 KiB to the server and 256 KiB to the client.
 | `Admin` | Somebody has become an administrator |
 | `Bans` | All of them, only for administrators |
 | `Dismissed` | Why one has to leave |
+| `Said` | Who wrote what, when and to whom, and whether it is from before one came. Only after `ReadsChat` |
 
 `Plugin` messages must start with `ext_` and be about the sender's own id, or they are
 dropped.
@@ -62,7 +65,7 @@ Old and new versions have to keep working together:
 
 - New messages go at the **end** of the enums. Existing ones never change.
 - Messages can be followed by more bytes, which older versions ignore. That is how `Welcome`
-  tells of packets of 10 ms.
+  tells of packets of 10 ms and the chat.
 - `VERSION` changes only if working together is impossible. Then the two sides refuse each
   other.
 

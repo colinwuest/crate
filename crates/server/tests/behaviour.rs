@@ -584,3 +584,133 @@ async fn a_crowd_at_the_door_makes_room() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     join(server, "Bob").await;
 }
+
+/// Somebody who can read what is written.
+async fn reader(server: SocketAddr, name: &str) -> Dummy {
+    let mut who = join(server, name).await;
+    who.say(&ToServer::ReadsChat).await.unwrap();
+    who
+}
+
+async fn write(who: &mut Dummy, to: Option<u16>, text: &str) {
+    who.say(&ToServer::Say { to, text: text.into() }).await.unwrap();
+}
+
+/// Everything written that arrives until it has been quiet for a moment: who wrote it,
+/// whether it is old, and the text.
+async fn read(who: &mut Dummy) -> Vec<(String, bool, String)> {
+    let mut all = Vec::new();
+    while let Some(m) = who.hear().await.unwrap() {
+        if let ToClient::Said(s) = m {
+            all.push((s.name, s.old, s.text));
+        }
+    }
+    all
+}
+
+fn line(name: &str, old: bool, text: &str) -> (String, bool, String) {
+    (name.into(), old, text.into())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn people_write_to_each_other() {
+    let server = start(Config { admin_password: "boss".into(), ..config() });
+    let (mut ann, mut bob, mut cat) =
+        (reader(server, "Ann").await, reader(server, "Bob").await, reader(server, "Cat").await);
+    // From before there was chat: must not get what it cannot read.
+    let mut old = join(server, "Old").await;
+    cat.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
+    assert_eq!(moved(&mut ann, cat.id).await, 1);
+
+    write(&mut ann, None, " Slots open\u{202e} \n at  18:45 ").await;
+    let slots = "Slots open\nat 18:45";
+    assert_eq!(read(&mut ann).await, [line("Ann", false, slots)], "that is how one knows it was sent");
+    assert_eq!(read(&mut bob).await, [line("Ann", false, slots)]);
+    assert_eq!(read(&mut cat).await, []);
+    assert_eq!(read(&mut old).await, []);
+
+    // Only between two, wherever they are, and not kept.
+    let to = Some(cat.id);
+    write(&mut ann, to, "psst").await;
+    let private = |m: &ToClient| if let ToClient::Said(s) = m { Some((s.from, s.to, s.at)) } else { None };
+    let (from, whom, at) = cat.wait(private).await.unwrap();
+    assert_eq!((from, whom), (ann.id, to));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert!(now.abs_diff(at) < 10);
+    assert_eq!(read(&mut ann).await, [line("Ann", false, "psst")]);
+    assert_eq!(read(&mut bob).await, []);
+
+    // To nobody, to oneself, and to somebody who could not read it.
+    for (to, answer) in [(999, "have left"), (ann.id, "have left"), (old.id, "too old")] {
+        write(&mut ann, Some(to), "hello?").await;
+        assert!(told(&mut ann).await.contains(answer));
+    }
+    // Nothing, and from somebody who cannot get an answer.
+    write(&mut bob, None, " \u{200b}\n ").await;
+    write(&mut old, None, "x").await;
+    assert_eq!(read(&mut ann).await, []);
+
+    // Who comes later can read what was said here, but not elsewhere.
+    cat.say(&ToServer::Join { channel: 0, password: String::new() }).await.unwrap();
+    assert_eq!(read(&mut cat).await, [line("Ann", true, slots)]);
+    let mut dan = reader(server, "Dan").await;
+    dan.say(&ToServer::ReadsChat).await.unwrap();
+    assert_eq!(read(&mut dan).await, [line("Ann", true, slots)], "once is enough");
+
+    // What somebody wrote goes with them, if they had to.
+    dan.say(&ToServer::Admin("boss".into())).await.unwrap();
+    dan.say(&ToServer::Order(Order::Kick { id: ann.id, reason: String::new() })).await.unwrap();
+    assert!(dismissed(&mut ann).await.contains("kicked"));
+    assert_eq!(read(&mut reader(server, "Eve").await).await, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_written_behind_a_password_stays_there() {
+    let server = start(config());
+    let mut staff = reader(server, "Ann").await;
+    staff.say(&ToServer::Join { channel: 2, password: "secret".into() }).await.unwrap();
+    write(&mut staff, None, "Bob is on probation").await;
+    let mut bob = reader(server, "Bob").await;
+    bob.say(&ToServer::Join { channel: 2, password: "guess".into() }).await.unwrap();
+    write(&mut bob, None, "let me in").await;
+    assert_eq!(read(&mut bob).await, [line("Bob", false, "let me in")]);
+    assert_eq!(read(&mut staff).await, [line("Ann", false, "Bob is on probation")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_floods_the_chat() {
+    let server = start(config());
+    let (mut ann, mut bob) = (reader(server, "Ann").await, reader(server, "Bob").await);
+    for n in 0..60 {
+        write(&mut ann, None, &format!("{n}")).await;
+    }
+    assert!(told(&mut ann).await.contains("too many messages"));
+    let got = read(&mut bob).await.len();
+    assert!((8..12).contains(&got), "{got}");
+    // As long as they come, and longer than they may.
+    let mut cat = reader(server, "Cat").await;
+    write(&mut cat, None, &"\u{1f600}".repeat(MAX_SAID + 100)).await;
+    assert_eq!(read(&mut bob).await[0].2.chars().count(), MAX_SAID);
+
+    // Only so much is kept.
+    let mut last = String::new();
+    for who in 0..8 {
+        let mut writer = reader(server, &format!("W{who}")).await;
+        for n in 0..8 {
+            last = format!("{who} {n}");
+            write(&mut writer, None, &last).await;
+        }
+        read(&mut writer).await;
+    }
+    let kept = read(&mut reader(server, "Late").await).await;
+    assert_eq!((kept.len(), &kept[49].2), (50, &last));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chat_can_be_switched_off() {
+    let server = start(Config { chat: false, ..config() });
+    let (mut ann, mut bob) = (reader(server, "Ann").await, reader(server, "Bob").await);
+    write(&mut ann, None, "hello?").await;
+    write(&mut ann, Some(bob.id), "hello?").await;
+    assert_eq!((read(&mut ann).await.len(), read(&mut bob).await.len()), (0, 0));
+}

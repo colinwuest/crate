@@ -1,8 +1,9 @@
 //! What there is to see and click in the window; `ui/app.js` draws it.
 
+use crate::chat::Line;
 use crate::config::{Activation, Config};
 use crate::country::{self, Shown};
-use crate::gui::{self, Stage};
+use crate::gui::{self, Place, Stage};
 use crate::net::{Network, IDENTITY_CHANGED};
 use crate::state::{Link, Online, Shared, State};
 use crate::stats::Report;
@@ -17,9 +18,9 @@ use std::time::{Duration, Instant};
 /// How long one stays, unless closed.
 const WARNING: Duration = Duration::from_secs(20);
 
-pub fn options() -> gui::Options {
+pub fn options(place: Option<Place>) -> gui::Options {
     let folder = gui::folder().join("window");
-    gui::Options { size: (420.0, 640.0), smallest: Some((340.0, 420.0)), theme: None, folder }
+    gui::Options { size: (420.0, 640.0), smallest: Some((340.0, 420.0)), place, theme: None, folder }
 }
 
 /// What the page can ask for.
@@ -46,6 +47,18 @@ enum Action {
         reason: String,
     },
     LogIn(String),
+    /// Conversations are named after the other person; the one of the channel is not.
+    Say {
+        to: Option<String>,
+        text: String,
+    },
+    OpenChat(Option<String>),
+    CloseChat(String),
+    /// All of it has been seen.
+    Read(Option<String>),
+    OpenLink(String),
+    /// Whether a text is being written.
+    Typing(bool),
     LiftBan(u32),
     CloseWarning,
     TrustIdentity,
@@ -112,10 +125,40 @@ struct View {
     problems: Vec<Problem>,
     needs_key: bool,
     speaking: Speaking,
+    me: Me,
+    chat: Option<Chat>,
+    /// Goes up when somebody wants something.
+    calls: u64,
     game: Game,
     microphone_muted: bool,
     sound_muted: bool,
     admin: bool,
+}
+
+/// Who we are to the others.
+#[derive(Serialize)]
+struct Me {
+    name: String,
+    flag: Option<(usize, &'static str)>,
+    /// What one has to do to talk.
+    how: String,
+}
+
+#[derive(Serialize)]
+struct Chat {
+    talks: Vec<Talk>,
+    /// Of the one that is open.
+    lines: Vec<Line>,
+}
+
+#[derive(Serialize)]
+struct Talk {
+    who: Option<String>,
+    name: String,
+    symbol: Option<char>,
+    here: bool,
+    unread: usize,
+    open: bool,
 }
 
 #[derive(Serialize)]
@@ -158,12 +201,12 @@ struct Someone {
     microphone_muted: bool,
     sound_muted: bool,
     volume: f32,
-    line: Option<Line>,
+    line: Option<Signal>,
 }
 
 /// How good somebody's connection is.
 #[derive(Serialize)]
-struct Line {
+struct Signal {
     grade: &'static str,
     ping: String,
     meaning: String,
@@ -263,11 +306,15 @@ struct Banned {
 pub struct App {
     /// Looks for a held key, when choosing one.
     pub pressed: fn() -> Option<u16>,
+    /// Shows a page in the browser.
+    pub browse: fn(&str),
     program: PathBuf,
     update: update::Status,
     state: Shared,
     network: Network,
     settings_open: bool,
+    /// With whom; without a name, the channel.
+    talk: Option<String>,
     /// For what, and whether no key has been down since, as the one that brought us here
     /// is not meant.
     choosing: Option<(Key, bool)>,
@@ -281,11 +328,13 @@ impl App {
     pub fn new(program: PathBuf, state: Shared, network: Network, update: update::Status) -> Self {
         Self {
             pressed: keys::any_down,
+            browse: install::open_page,
             program,
             update,
             state,
             network,
             settings_open: false,
+            talk: None,
             choosing: None,
             devices: Default::default(),
             replaced: false,
@@ -430,6 +479,17 @@ impl Stage for App {
                 .collect(),
             needs_key: s.activation() == Activation::PushToTalk && c.talk_key.is_none(),
             speaking: speaking(s.transmitting, s.engine.speaking_as()),
+            me: Me {
+                name: online.and_then(|o| o.users.get(&o.id)).map_or(&c.name, |u| &u.name).clone(),
+                flag: c.country.country().and_then(country::find),
+                how: match (s.activation(), c.talk_key) {
+                    (Activation::Voice, _) => "Voice activation".into(),
+                    (_, Some(key)) => format!("Push to talk: {}", keys::name(key)),
+                    (_, None) => "Push to talk".into(),
+                },
+            },
+            chat: online.filter(|o| o.chat).map(|o| chat(&s, o, self.talk.as_deref())),
+            calls: s.chat.calls,
             game: Game {
                 connected: in_game,
                 version: s.engine.mod_version().filter(|_| in_game).map(|v| format!("ACRE2 {v}")),
@@ -453,6 +513,28 @@ impl Stage for App {
             Action::Volume { name, volume: None } => self.edit(|c| _ = c.people.remove(&name)),
             Action::Dismiss { id, ban, reason } => self.state.lock().dismiss(id, ban, reason),
             Action::LogIn(password) => self.state.lock().become_admin(password),
+            Action::Say { to, text } => self.state.lock().say(to.as_deref(), text),
+            Action::OpenChat(who) => {
+                if let Some(name) = &who {
+                    self.state.lock().chat.start(name);
+                }
+                self.talk = who;
+            }
+            Action::CloseChat(who) => {
+                self.state.lock().chat.people.remove(&who);
+                self.talk.take_if(|t| *t == who);
+            }
+            Action::Read(who) => {
+                if let Some(talk) = self.state.lock().chat.with(who.as_deref()) {
+                    talk.unread = 0;
+                }
+            }
+            Action::Typing(typing) => self.state.lock().typing = typing,
+            Action::OpenLink(address) => {
+                // Nothing but web pages: other addresses can start programs.
+                let page = tauri::Url::parse(&address).ok().filter(|u| matches!(u.scheme(), "http" | "https"));
+                page.iter().for_each(|p| (self.browse)(p.as_str()));
+            }
             Action::LiftBan(number) => self.state.lock().lift_ban(number),
             Action::CloseWarning => self.state.lock().warning = None,
             Action::TrustIdentity => {
@@ -480,6 +562,14 @@ impl Stage for App {
             (_, true) => 50,
             _ => 100,
         })
+    }
+
+    fn leave(&mut self, place: Place) {
+        // Of a maximized one, only that.
+        self.edit(|c| {
+            c.window =
+                Some(Place { maximized: place.maximized, ..c.window.filter(|_| place.maximized).unwrap_or(place) })
+        });
     }
 }
 
@@ -538,7 +628,31 @@ fn rooms(s: &State, o: &Online) -> Vec<Room> {
         .collect()
 }
 
-fn line(q: &Quality) -> Line {
+fn chat(s: &State, o: &Online, open: Option<&str>) -> Chat {
+    // Somebody whose conversation is gone, as after a disconnect, is not open either.
+    let open = open.filter(|name| s.chat.people.contains_key(*name));
+    let channel = o.channels.iter().find(|c| c.id == o.my_channel());
+    let first = Talk {
+        who: None,
+        name: channel.map_or(String::new(), |c| c.name.clone()),
+        symbol: channel.and_then(|c| c.symbol),
+        here: true,
+        unread: s.chat.channel.unread,
+        open: open.is_none(),
+    };
+    let others = s.chat.people.iter().map(|(name, talk)| Talk {
+        who: Some(name.clone()),
+        name: name.clone(),
+        symbol: None,
+        here: o.users.values().any(|u| u.name == *name),
+        unread: talk.unread,
+        open: open == Some(name),
+    });
+    let shown = open.map_or(&s.chat.channel, |name| &s.chat.people[name]);
+    Chat { talks: std::iter::once(first).chain(others).collect(), lines: shown.lines.iter().cloned().collect() }
+}
+
+fn line(q: &Quality) -> Signal {
     let (grade, word) = match q.grade() {
         Grade::Good => ("good", "Good connection"),
         Grade::Fair => ("fair", "Some packet loss"),
@@ -546,7 +660,7 @@ fn line(q: &Quality) -> Line {
     };
     let share = |v: u16| format!("{:.1}%", v as f32 / 100.0);
     let (out, heard) = (share(q.loss_out), q.loss_in.map_or("–".into(), share));
-    Line {
+    Signal {
         grade,
         ping: if q.ping_ms == 0 { "<1 ms".into() } else { format!("{} ms", q.ping_ms) },
         meaning: format!("{word}\nPing {} ms\nLoss {out} out, {heard} in", q.ping_ms),
@@ -582,8 +696,7 @@ fn speaking(on: bool, how: Option<acre_core::Speaking>) -> Speaking {
         (true, Some(Radio)) => ("radio", "Talking on the radio"),
         (true, Some(Intercom)) => ("headset", "Talking on the intercom"),
         (true, Some(Zeus | God)) => ("bolt", "Talking as Zeus"),
-        (true, _) => ("speech", "Talking"),
-        _ => ("speech", "Not talking"),
+        _ => ("speech", "Talking"),
     };
     Speaking { on, icon, text }
 }

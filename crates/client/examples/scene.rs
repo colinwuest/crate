@@ -4,7 +4,7 @@
 //!     cargo run -p acre-client --example scene -- main light
 //!     cargo run -p acre-client --example scene -- settings dark picture.png
 //!
-//! What to show: main, settings, strict (settings where
+//! What to show: main, wide (with the chat), settings, strict (settings where
 //! only push to talk is allowed), admin (settings of an administrator), ban, login, connecting, trouble or setup. With a file name, it
 //! saves a picture there and ends, after running a script in the page if there is one, too. It uses neither Arma's connection nor any sound device.
 
@@ -36,6 +36,15 @@ const PEOPLE: [(&str, &str, u16, bool, bool); 9] = [
     ("Tanaka", "JP", 0, true, false),
     ("Kowalski", "PL", 0, false, false),
     ("Novak", "CZ", 0, false, false),
+];
+
+/// After how many milliseconds, by whom, and what.
+const WRITTEN: [(u64, &str, &str); 5] = [
+    (60, "Eriksson", "Slots are open, briefing at 18:50."),
+    (20, "Eriksson", "Radio plan:\nCommand  ch 1\nAlpha  ch 2\nBravo  ch 3"),
+    (20, "Alvarez", "Alpha still needs a medic"),
+    (20, "Dubois", "I can do that"),
+    (20, "Okafor", "Mods are at https://example.org/modlist.html if anybody is missing one."),
 ];
 
 fn main() {
@@ -87,7 +96,7 @@ fn main() {
     let (game, messages) = std::sync::mpsc::sync_channel(1000);
     std::thread::spawn(move || messages.into_iter().for_each(drop));
 
-    if matches!(screen.as_str(), "main" | "settings" | "strict" | "admin" | "ban" | "trouble") {
+    if matches!(screen.as_str(), "main" | "wide" | "settings" | "strict" | "admin" | "ban" | "trouble") {
         for (name, country, loss, in_game, talking) in PEOPLE {
             runtime.spawn(async move {
                 let mut dummy = Dummy::join(&endpoint().unwrap(), address, name, "").await.unwrap();
@@ -105,6 +114,13 @@ fn main() {
                 }
                 if in_game {
                     dummy.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
+                }
+                dummy.say(&ToServer::ReadsChat).await.unwrap();
+                for (pause, who, text) in WRITTEN {
+                    tokio::time::sleep(Duration::from_millis(pause)).await;
+                    if who == name {
+                        dummy.say(&ToServer::Say { to: None, text: text.into() }).await.unwrap();
+                    }
                 }
                 let mut encoder = Encoder::new().unwrap();
                 for sequence in (0..=u16::MAX).cycle() {
@@ -156,11 +172,13 @@ fn main() {
         std::mem::forget(done);
         (Box::new(setup::Window::new(results)), setup::options())
     } else {
-        (Box::new(window::App::new("nothing.exe".into(), state, network, update)), window::options())
+        (Box::new(window::App::new("nothing.exe".into(), state, network, update)), window::options(None))
     };
     if matches!(screen.as_str(), "settings" | "strict" | "admin") {
         stage.act(json!({ "open_settings": true })).unwrap();
-        options.size.1 = if screen == "admin" { 1250.0 } else { 1120.0 }; // all of them
+    }
+    if screen == "wide" {
+        options.size = (960.0, 640.0);
     }
     options.theme = Some(if dark { tauri::Theme::Dark } else { tauri::Theme::Light });
     options.folder = std::env::temp_dir().join(format!("crate-scene-{}", if dark { "dark" } else { "light" }));

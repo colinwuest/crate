@@ -41,7 +41,7 @@ pub fn install(source: PathBuf, quiet: bool) -> tauri::Result<ExitCode> {
 pub fn options() -> gui::Options {
     // Not the one of the program, which starts while this ends.
     let folder = gui::folder().join("setup");
-    gui::Options { size: (300.0, 320.0), smallest: None, theme: None, folder }
+    gui::Options { size: (300.0, 320.0), smallest: None, place: None, theme: None, folder }
 }
 
 pub struct Window {
@@ -79,8 +79,8 @@ impl Stage for Window {
     }
 
     /// There is only one button.
-    fn act(&mut self, _: Value) -> anyhow::Result<()> {
-        self.done = true;
+    fn act(&mut self, action: Value) -> anyhow::Result<()> {
+        self.done |= action == "close";
         Ok(())
     }
 }

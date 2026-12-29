@@ -52,7 +52,7 @@ function Save-Window($window, $file) {
 }
 
 # One at a time, as only the window in front has a frame at its best.
-foreach ($p in ('main', 'light', 'in-game'), ('main', 'dark', 'in-game-dark'), ('login', 'light', 'connect'), ('settings', 'light', 'settings'), ('ban', 'light', 'ban')) {
+foreach ($p in ('main', 'light', 'in-game'), ('main', 'dark', 'in-game-dark'), ('wide', 'dark', 'chat'), ('login', 'light', 'connect'), ('settings', 'light', 'settings'), ('ban', 'light', 'ban')) {
     $process = Start-Process $Scene $p[0], $p[1] -PassThru -NoNewWindow
     do { Start-Sleep -Milliseconds 200; $process.Refresh() } while ($process.MainWindowTitle -notlike 'CRATE*' -and -not $process.HasExited)
     $window = $process.MainWindowHandle

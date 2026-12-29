@@ -223,8 +223,42 @@ const TITLE: &str = "^CRATE( - .+)?$";
 
 /// Asks windows of `program` to close, and waits a little for it.
 pub fn close_running(program: &Path) {
-    let ours = Regex::new(TITLE).expect("a valid constant");
+    let end = Instant::now() + Duration::from_secs(5);
     let mut processes = Vec::new();
+    // More than once, as one that is only just opening does not listen yet.
+    while Instant::now() < end {
+        let windows = windows_of(program);
+        if windows.is_empty() {
+            break;
+        }
+        for (window, process) in windows {
+            let _ = unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            wait_for(process, Duration::from_millis(300));
+            processes.push(process);
+        }
+    }
+    // The window goes before the program does.
+    processes.into_iter().for_each(|p| wait_for(p, end.saturating_duration_since(Instant::now())));
+}
+
+/// Brings the window of the program to the front if it is running already.
+pub fn show_running(program: &Path) -> bool {
+    let windows = windows_of(program);
+    if let Some((window, _)) = windows.first() {
+        unsafe {
+            if IsIconic(*window).as_bool() {
+                let _ = ShowWindow(*window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(*window);
+        }
+    }
+    !windows.is_empty()
+}
+
+/// All of them that are not our own, and their processes.
+fn windows_of(program: &Path) -> Vec<(HWND, u32)> {
+    let ours = Regex::new(TITLE).expect("a valid constant");
+    let mut found = Vec::new();
     unsafe {
         let mut window = HWND::default();
         while let Ok(next) = FindWindowExW(None, Some(window), PCWSTR::null(), PCWSTR::null()) {
@@ -237,13 +271,11 @@ pub fn close_running(program: &Path) {
             let mut process = 0;
             GetWindowThreadProcessId(window, Some(&mut process));
             if process != std::process::id() && program_of(process).is_some_and(|p| same(&p, program)) {
-                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
-                processes.push(process);
+                found.push((window, process));
             }
         }
     }
-    let end = Instant::now() + Duration::from_secs(5);
-    processes.into_iter().for_each(|p| wait_for(p, end.saturating_duration_since(Instant::now())));
+    found
 }
 
 fn program_of(process: u32) -> Option<PathBuf> {
@@ -281,9 +313,14 @@ pub fn tell(text: &str) {
 pub fn missing_webview() {
     const PAGE: &str = "https://developer.microsoft.com/microsoft-edge/webview2/consumer/";
     if ask("CRATE needs WebView2 from Microsoft, which this PC does not have.\n\nOpen the page to download it from?") {
-        let nothing = PCWSTR::null();
-        unsafe { ShellExecuteW(None, nothing, &HSTRING::from(PAGE), nothing, nothing, SW_SHOWNORMAL) };
+        open_page(PAGE);
     }
+}
+
+/// In the browser.
+pub fn open_page(address: &str) {
+    let nothing = PCWSTR::null();
+    unsafe { ShellExecuteW(None, nothing, &HSTRING::from(address), nothing, nothing, SW_SHOWNORMAL) };
 }
 
 pub fn start(program: &Path, arguments: &[&str]) -> Result<()> {

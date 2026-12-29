@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Text chat.** Each channel has one, and *Message* in the menu of a name writes to that person
+  alone. A button next to the ones for muting opens it; in a wide window it is always there,
+  beside the channels.
+  - The server remembers the last 50 messages of each channel until it is restarted, for those
+    who come later. It writes none of them to a file.
+  - `chat = false` in `server.toml` turns it off. Clients and servers from before still work
+    with new ones, without the chat.
+- Your own name and flag at the bottom of the window, with the buttons. The flag has a green ring
+  while you talk.
+- Settings are in tabs.
+- Letters chosen as keys for talking or muting do nothing while you write in CRATE.
+- The window opens where it was, as large as it was. Starting CRATE a second time brings back
+  the one that is running.
 - A new window, made with [Tauri](https://v2.tauri.app). Everything is where it was, in a calmer look.
   - Lists of flags show the flags.
   - Choosing a key with the keyboard no longer takes the Enter that opened the choice.

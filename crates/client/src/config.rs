@@ -1,4 +1,6 @@
 use crate::country::Shown;
+#[cfg(windows)]
+use crate::gui::Place;
 use acre_core::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -55,6 +57,10 @@ pub struct Config {
     /// Whose flag others see next to our name.
     pub country: Shown,
 
+    /// Where the window was when it was last closed.
+    #[cfg(windows)]
+    pub window: Option<Place>,
+
     /// Playback volume of individual people, by name.
     pub people: BTreeMap<String, f32>,
     /// Server address to certificate fingerprint, remembered on first contact.
@@ -87,6 +93,8 @@ impl Default for Config {
             follow_game: true,
             automatic_updates: true,
             country: Shown::default(),
+            #[cfg(windows)]
+            window: None,
             people: BTreeMap::new(),
             known_servers: BTreeMap::new(),
         }
@@ -182,7 +190,15 @@ mod tests {
     fn every_flag_choice_can_be_saved() {
         for country in [Shown::Windows, Shown::Nothing, Shown::Chosen("SE".into())] {
             let people = BTreeMap::from([("Bob".to_owned(), 0.5)]);
-            let c = Config { country, people, ..Config::default() };
+            #[cfg(windows)]
+            let window = Some(Place { x: -5, y: 7, width: 420.0, height: 640.5, maximized: true });
+            let c = Config {
+                country,
+                people,
+                #[cfg(windows)]
+                window,
+                ..Config::default()
+            };
             assert_eq!(toml::from_str::<Config>(&toml::to_string_pretty(&c).unwrap()).unwrap(), c);
         }
     }

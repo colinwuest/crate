@@ -1,5 +1,5 @@
 // Draws what the program says there is to see, and tells it what is clicked.
-import { fill, h } from "./draw.js";
+import { fill, h, isOld } from "./draw.js";
 import { icon } from "./icons.js";
 
 const invoke = window.__TAURI_INTERNALS__.invoke;
@@ -23,6 +23,11 @@ let countries = [];
 let dialog = null; // { kind: "password" | "kick" | "ban", id, name }
 let menu = null; // { id, name, x, y }
 let tip = null; // { text, x, y }
+let part = "audio"; // of the settings
+let chatting = false; // in a window too narrow for both
+const drafts = new Map(); // by conversation
+/** From this width on, what is open is beside the channels, not instead of them. */
+const WIDE = 760;
 
 // ---- Small parts
 
@@ -63,8 +68,18 @@ const toggle = (label, on, name, explanation) =>
   h("label", { class: "row toggle", "data-tip": explanation }, h("span", {}, label),
     h("input", { type: "checkbox", role: "switch", checked: on, onchange: (e) => set(name, e.target.checked) }));
 
+/** `ones`: { key, label, icon, open, count, onclick, onclose } */
+const tabs = (label, ones) =>
+  h("div", { class: "tabs", role: "tablist", "aria-label": label }, ones.map((t) =>
+    h("span", { key: t.key, class: `tab${t.open ? " open" : ""}${t.gone ? " gone" : ""}` },
+      h("button", { type: "button", role: "tab", "aria-selected": String(t.open), "aria-label": t.count ? `${t.label} (${t.count} new)` : t.label, onclick: t.onclick },
+        t.icon, h("span", { class: "text" }, t.label), badge(t.count)),
+      t.onclose && iconButton("close", `Close ${t.label}`, t.onclose))));
+const badge = (count) => count > 0 && h("span", { class: "badge" }, count > 99 ? "99+" : count);
+
 const row = (label, ...value) => h("div", { class: "row" }, h("span", { class: "label" }, label), h("span", { class: "value" }, value));
-const section = (title, ...inside) => h("section", { key: title }, h("h2", {}, title), h("div", { class: "card" }, inside));
+const card = (...inside) => h("div", { class: "card" }, inside);
+const section = (title, ...inside) => h("section", { key: title }, h("h2", {}, title), card(inside));
 
 // ---- Above everything else
 
@@ -140,10 +155,13 @@ function person(p) {
     menu = { id: p.id, name: p.name, x: e.clientX || at.left + 40, y: e.clientY || at.bottom };
     draw();
   };
-  return h("div", { key: `person ${p.id}`, class: `person${p.talking ? " talking" : ""}${p.me ? " me" : ""}`, tabindex: p.me ? undefined : 0, oncontextmenu: p.me ? null : open },
+  return h("div", {
+    key: `person ${p.id}`, class: `person${p.talking ? " talking" : ""}${p.me ? " me" : ""}`, tabindex: p.me ? undefined : 0,
+    oncontextmenu: p.me ? null : open, ondblclick: p.me || !view.chat ? null : () => writeTo(p.name),
+  },
     h("span", { class: "dot" }),
     p.flag ? flag(p.flag) : h("span", { class: "no flag" }),
-    h("span", { class: "text", "data-tip": p.me ? undefined : view.admin ? "Right-click for more" : "Right-click for volume" }, p.name),
+    h("span", { class: "text", "data-tip": p.me ? undefined : view.admin || view.chat ? "Right-click for more" : "Right-click for volume" }, p.name),
     h("span", { class: "gap" }),
     p.admin && symbol("shield", "administrator", "weak"),
     p.volume === 0 && symbol("sound", "silenced by you", "fair", true),
@@ -193,7 +211,7 @@ const keyChoice = (k) =>
       ]);
 
 const administration = (s) =>
-  s.admin !== null && section("Administration", s.admin
+  card(s.admin
     ? s.bans.length
       ? s.bans.map((b) => h("div", { key: b.number, class: "row ban" }, h("span", { class: "label" }, h("strong", {}, b.name), h("small", {}, b.why)),
           iconButton("close", "Lift this ban", () => act({ lift_ban: b.number }))))
@@ -203,8 +221,8 @@ const administration = (s) =>
         h("span", { class: "value" }, h("input", { type: "password", name: "password", autocomplete: "off", required: true, "aria-label": "Administrator password" }),
           h("button", { type: "submit" }, "Log in"))));
 
-const settings = (s) =>
-  h("div", { key: "settings", class: "settings" },
+const PARTS = {
+  audio: ["Audio", "sound", (s) => [
     section("Sound",
       device("Speakers", "speakers", s.speakers),
       row("Voice volume", slider("Voice volume", s.volume, 2, (v) => set("volume", v)))),
@@ -215,48 +233,131 @@ const settings = (s) =>
       !s.automatic_gain && row("Mic volume", slider("Mic volume", s.microphone_gain, 4, (v) => set("microphone_gain", v))),
       toggle("Remove background noise", s.noise_suppression, "noise_suppression"),
       toggle("Remove echo", s.echo_cancellation, "echo_cancellation", "For speakers instead of a headset: keeps others from hearing themselves")),
-    section("Talking",
-      h("div", { class: "row" }, h("div", { class: "either", role: "group" },
-        [["push_to_talk", "Push to talk"], ["voice", "Voice activation"]].map(([way, text]) =>
-          button(text, () => set("activation", way), { "aria-pressed": String(s.activation === way), disabled: !s.voice_activation })))),
-      !s.voice_activation && h("p", { class: "note fair" }, "This server allows only push to talk."),
-      s.activation === "voice" && row("Sensitivity",
-        h("span", { class: s.hears_speech ? "hears on" : "hears" }, s.hears_speech ? "Hears speech" : ""),
-        h("span", { class: "slider" }, h("input", {
-          type: "range", min: 0.02, max: 0.95, step: 0.01, "aria-label": "Sensitivity", value: String(1 - s.voice_threshold),
-          style: { "--share": (0.98 - s.voice_threshold) / 0.93 }, oninput: (e) => set("voice_threshold", 1 - Number(e.target.value)),
-        }))),
-      s.keys.map(keyChoice),
-      h("p", { class: "note" }, "Direct speech in game uses the push-to-talk key too. Radio keys are set in Arma, as before.")),
-    section("General",
-      flagChoice(s),
-      toggle("Move to the ACRE channel when Arma connects", s.follow_game, "follow_game"),
-      toggle("Install updates automatically", s.automatic_updates, "automatic_updates", "Asks GitHub for new versions every few hours. Never restarts by itself"),
-      h("p", { class: "note" }, s.version)),
-    administration(s));
+  ]],
+  talking: ["Talking", "microphone", (s) => card(
+    h("div", { class: "row" }, h("div", { class: "either", role: "group" },
+      [["push_to_talk", "Push to talk"], ["voice", "Voice activation"]].map(([way, text]) =>
+        button(text, () => set("activation", way), { "aria-pressed": String(s.activation === way), disabled: !s.voice_activation })))),
+    !s.voice_activation && h("p", { class: "note fair" }, "This server allows only push to talk."),
+    s.activation === "voice" && row("Sensitivity",
+      h("span", { class: s.hears_speech ? "hears on" : "hears" }, s.hears_speech ? "Hears speech" : ""),
+      h("span", { class: "slider" }, h("input", {
+        type: "range", min: 0.02, max: 0.95, step: 0.01, "aria-label": "Sensitivity", value: String(1 - s.voice_threshold),
+        style: { "--share": (0.98 - s.voice_threshold) / 0.93 }, oninput: (e) => set("voice_threshold", 1 - Number(e.target.value)),
+      }))),
+    s.keys.map(keyChoice),
+    h("p", { class: "note" }, "Direct speech in game uses the push-to-talk key too. Radio keys are set in Arma, as before."))],
+  general: ["General", "settings", (s) => card(
+    flagChoice(s),
+    toggle("Move to the ACRE channel when Arma connects", s.follow_game, "follow_game"),
+    toggle("Install updates automatically", s.automatic_updates, "automatic_updates", "Asks GitHub for new versions every few hours. Never restarts by itself"),
+    h("p", { class: "note" }, s.version))],
+  admin: ["Admin", "shield", administration],
+};
+
+function settings(s) {
+  // Not every server has administrators.
+  const shown = Object.entries(PARTS).filter(([key]) => key !== "admin" || s.admin !== null);
+  const [open, [, , inside]] = shown.find(([key]) => key === part) ?? shown[0];
+  return h("div", { key: "settings", class: "pane" },
+    tabs("Kinds of settings", shown.map(([key, [label, name]]) =>
+      ({ key, label, icon: icon(name), open: key === open, onclick: () => { part = key; draw(); } }))),
+    h("div", { key: open, class: "scroll settings" }, inside(s)),
+    h("div", { key: "close", class: "bar" }, button("Close settings", () => openSettings(false))));
+}
+
+// ---- Chat
+
+function writeTo(name) {
+  act({ open_chat: name });
+  chatting = true;
+  if (view.settings) openSettings(false);
+  draw();
+}
+
+const clock = (at) => {
+  const time = new Date(at * 1000);
+  const day = time.toDateString() === new Date().toDateString() ? {} : { day: "numeric", month: "short" };
+  return time.toLocaleString([], { ...day, hour: "2-digit", minute: "2-digit" });
+};
+
+/** Addresses in a text can be clicked; what ends a sentence does not belong to them. */
+const withLinks = (text) =>
+  text.split(/(https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]'])/i).map((t, i) =>
+    i % 2 ? h("a", { href: t, onclick: (e) => { e.preventDefault(); act({ open_link: t }); } }, t) : t);
+
+/** Several in a row from the same person have their name only once. */
+function message(m, i, all) {
+  const before = all[i - 1];
+  const more = before?.name === m.name && before.mine === m.mine && m.at - before.at < 300;
+  return h("div", { key: m.number, class: `message${more ? " more" : ""}${m.mine ? " mine" : ""}` },
+    !more && h("div", { class: "by" }, h("strong", {}, m.name), h("time", {}, clock(m.at))),
+    h("p", {}, withLinks(m.text)));
+}
+
+function chat({ talks, lines }) {
+  const open = talks.find((t) => t.open);
+  const to = open.who;
+  const send = (field) => {
+    if (field.value.trim()) act({ say: { to, text: field.value } });
+    field.value = "";
+    drafts.delete(to);
+  };
+  return h("div", { key: "chat", class: "pane" },
+    tabs("Conversations", talks.map((t) => ({
+      key: `with ${t.who}`, label: t.name, open: t.open, count: t.unread, gone: !t.here,
+      icon: t.who ? icon("person") : t.symbol ? h("span", { class: "emoji", "aria-hidden": "true" }, t.symbol) : icon("people"),
+      onclick: () => act({ open_chat: t.who }),
+      onclose: t.who && (() => { drafts.delete(t.who); act({ close_chat: t.who }); }),
+    }))),
+    // From below, so that the newest stays in sight.
+    h("div", { key: `lines ${to}`, class: "scroll lines", role: "log", "aria-label": `Messages: ${open.name}`, tabindex: 0 }, h("div", {}, lines.map(message))),
+    h("form", { key: `form ${to}`, class: "bar write", onsubmit: (e) => { e.preventDefault(); send(e.target.text); } },
+      h("textarea", {
+        name: "text", rows: 1, maxlength: 500, "aria-label": `Message to ${open.name}`, placeholder: `Message to ${open.name}`, disabled: !open.here,
+        born: (t) => { t.value = drafts.get(to) ?? ""; if (to || !wide()) t.focus(); },
+        oninput: (e) => drafts.set(to, e.target.value),
+        onkeydown: (e) => {
+          if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+          e.preventDefault();
+          send(e.target);
+        },
+      }),
+      h("button", { type: "submit", class: "small", "aria-label": "Send", "data-tip": "Send", disabled: !open.here }, icon("send"))));
+}
+
+/** Tells the program once somebody has had a look. */
+function seen({ talks }) {
+  const open = talks.find((t) => t.open);
+  if (!open.unread || !document.hasFocus()) return;
+  open.unread = 0;
+  act({ read: open.who });
+}
 
 // ---- Below everything else
 
 function controls() {
-  const { speaking, game, microphone_muted: mic, sound_muted: sound } = view;
-  const big = (name, label, off, onclick, open) =>
-    h("button", { type: "button", class: off ? "off" : open ? "open" : "", "aria-label": label, "data-tip": label, "aria-pressed": String(Boolean(off || open)), onclick }, icon(name, off));
+  const { speaking, game, me, microphone_muted: mic, sound_muted: sound } = view;
+  const small = (name, label, off, onclick, open, count) =>
+    h("button", { key: name, type: "button", class: off ? "off" : open ? "open" : "", "aria-label": count ? `${label} (${count} new)` : label, "data-tip": label, "aria-pressed": String(Boolean(off || open)), onclick },
+      icon(name, off), badge(count));
+  const unread = view.chat?.talks.reduce((n, t) => n + t.unread, 0);
   return h("footer", {},
-    view.needs_key && h("p", { key: "needs key", class: "poor" }, "No push-to-talk key yet: choose one in Settings."),
+    view.needs_key && h("button", { key: "needs key", type: "button", class: "poor link", onclick: () => { part = "talking"; if (!view.settings) openSettings(true); draw(); } }, "No push-to-talk key yet: choose one in Settings."),
     h("div", { key: "state", class: "state" },
-      symbol(speaking.icon, speaking.text, speaking.on ? "speaking on" : "speaking"),
+      h("span"),
       h("span", { class: game.connected ? "game good" : "game" }, icon("game"), game.connected ? "Arma 3 connected" : "Waiting for Arma 3"),
       h("span", { class: "version" }, game.version ?? "")),
     h("div", { key: "dock", class: "dock" },
-      big("microphone", mic ? "Mic is off" : "Mute mic", mic, () => act({ mute: { microphone: !mic, sound } })),
-      big("sound", sound ? "Sound is off" : "Mute sound", sound, () => act({ mute: { microphone: mic, sound: !sound } })),
-      big("settings", "Settings", false, () => openSettings(!view.settings), view.settings)));
+      h("span", { class: speaking.on ? "face on" : "face" }, me.flag ? flag(me.flag) : icon("person")),
+      h("div", { class: "who" }, h("strong", {}, me.name), h("small", { class: speaking.on ? "good" : "" }, speaking.on && icon(speaking.icon), speaking.on ? speaking.text : me.how)),
+      small("microphone", mic ? "Mic is off" : "Mute mic", mic, () => act({ mute: { microphone: !mic, sound } })),
+      small("sound", sound ? "Sound is off" : "Mute sound", sound, () => act({ mute: { microphone: mic, sound: !sound } })),
+      view.chat && !wide() && small("speech", "Chat", false, () => { chatting = view.settings ? true : !chatting; if (view.settings) openSettings(false); draw(); }, chatting && !view.settings, unread),
+      small("settings", "Settings", false, () => openSettings(!view.settings), view.settings)));
 }
 
-function openSettings(open) {
-  act({ open_settings: open });
-  document.querySelector("main").scrollTop = 0;
-}
+const openSettings = (open) => act({ open_settings: open });
 
 // ---- On top of everything else
 
@@ -286,13 +387,14 @@ function personMenu() {
   if (!p) return (menu = null);
   const close = () => { menu = null; draw(); };
   const dismiss = (kind) => { dialog = { kind, id: p.id, name: p.name }; close(); };
-  const height = view.admin ? 172 : 100;
+  const height = (view.admin ? 172 : 100) + (view.chat ? 30 : 0);
   return h("div", { key: `menu ${p.id}`, class: "menu", role: "dialog", "aria-label": `Volume of ${p.name}`, born: (m) => m.querySelector("input").focus(),
     style: { left: `${within(menu.x, innerWidth - 248)}px`, top: `${within(menu.y, innerHeight - height - 8)}px` } },
     h("p", {}, `Volume of ${p.name}`),
     h("div", { class: "line" }, slider(`Volume of ${p.name}`, p.volume, 3, (volume) => act({ volume: { name: p.name, volume } }))),
     button("Reset", () => { act({ volume: { name: p.name, volume: null } }); close(); }, { class: "item" }),
-    view.admin && h("hr"),
+    (view.admin || view.chat) && h("hr"),
+    view.chat && button("Message", () => { close(); writeTo(p.name); }, { class: "item" }),
     view.admin && button("Kick…", () => dismiss("kick"), { class: "item" }),
     view.admin && button("Ban…", () => dismiss("ban"), { class: "item poor" }));
 }
@@ -317,21 +419,40 @@ const installer = ({ error }) =>
     ? [h("p", { role: "alert" }, error), button("Close", () => act("close"))]
     : [h("p", { role: "status" }, "Installing…"), h("div", { class: "spinner" })]);
 
+const wide = () => innerWidth >= WIDE;
+
 function draw() {
+  isOld(view.actions < sent);
   if (view.setup) return fill(document.body, [installer(view.setup)]);
+  const chats = view.chat && !view.settings && (wide() || chatting);
+  const pane = view.settings ? settings(view.settings) : chats && chat(view.chat);
+  const both = Boolean(pane && view.statistics && wide());
+  document.body.classList.toggle("both", both);
   fill(document.body, [
     view.statistics && statistics(view.statistics),
-    h("main", {}, h("div", { key: "news", class: "all news" }, news()),
-      view.settings ? settings(view.settings) : view.login ? login(view.login) : view.waiting ? waiting(view.waiting) : channels()),
-    view.settings && h("div", { key: "close", class: "bar" }, button("Close settings", () => openSettings(false))),
+    h("div", { key: "news", class: "all news" }, news()),
+    (both || !pane) && h("main", { key: "main" }, view.login ? login(view.login) : view.waiting ? waiting(view.waiting) : channels()),
+    pane,
     controls(),
     menu && personMenu(),
     dialog && question(),
     tip && explanation(),
   ]);
+  if (chats) seen(view.chat);
+  // What had the focus may be gone.
+  checkTyping();
 }
 
 // ---- Pointer and keyboard
+
+/** While somebody writes, letters must not switch the microphone on. */
+let typing = null; // not told yet: before this page there may have been another
+function checkTyping() {
+  if (!view) return;
+  const now = document.hasFocus() && document.activeElement.matches("textarea, input:is([type=text], [type=password])");
+  if (now !== typing) act({ typing: (typing = now) });
+}
+for (const event of ["focusin", "focusout", "focus", "blur"]) addEventListener(event, () => queueMicrotask(checkTyping));
 
 let later = 0;
 let over = null;
@@ -354,6 +475,8 @@ addEventListener("pointerdown", (e) => {
   point(null);
   if (menu && !e.target.closest(".menu")) { menu = null; draw(); }
 }, true);
+addEventListener("resize", () => view && draw());
+addEventListener("focus", () => view && draw());
 addEventListener("blur", () => { if (menu) { menu = null; draw(); } });
 
 addEventListener("keydown", (e) => {
@@ -363,7 +486,7 @@ addEventListener("keydown", (e) => {
   // This is no page to reload, print or search.
   if (/^F\d+$/.test(e.key) || (e.ctrlKey && !e.altKey && /^[fgjnoprsu]$/i.test(e.key))) e.preventDefault();
 }, true);
-addEventListener("contextmenu", (e) => e.target.matches("input[type=text], input[type=password]") || e.preventDefault());
+addEventListener("contextmenu", (e) => e.target.matches("input[type=text], input[type=password], textarea, .message *") || e.preventDefault());
 // Side buttons of the mouse are for talking, not for going back.
 addEventListener("mouseup", (e) => e.button > 2 && e.preventDefault());
 
