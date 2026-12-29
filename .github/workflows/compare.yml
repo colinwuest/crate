@@ -57,7 +57,11 @@ jobs:
           cargo build --locked --release -p acre-oracle
           for speakers in 2 6 8; do
             echo "== $speakers speakers"
-            target/release/acre-oracle.exe "$RUNNER_TEMP/original/acre2_win64.dll" $speakers
+            # Says why it failed on the run's page, too.
+            target/release/acre-oracle.exe "$RUNNER_TEMP/original/acre2_win64.dll" $speakers 2>&1 | tee compare.log || {
+              grep -a -A3 "^FAIL\|panicked" compare.log | sed "s/^/::error::$speakers speakers: /"
+              exit 1
+            }
           done
       - name: A session through the real game extension
         shell: bash
