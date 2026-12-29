@@ -1363,3 +1363,32 @@ fn a_window_opens_where_it_was() {
     drop(page);
     assert_eq!(state.lock().config.window, Some(place(30, false)), "not where nobody would find it");
 }
+
+#[test]
+fn lines_lead_to_the_channels_inside() {
+    let runtime = Runtime::new().unwrap();
+    let mut channels =
+        named(&[("Lobby", ""), ("Field", ""), ("North", ""), ("Hill", ""), ("South", ""), ("Staff", "")]);
+    for (inner, outer) in [(2, "Field"), (3, "North"), (4, "Field")] {
+        channels[inner].inside = outer.into();
+    }
+    let (server, _stop) = run(&runtime, acre_server::Config { channels, ..rules() });
+    let config =
+        Config { name: "Ann".into(), server: server.to_string(), password: "sesame".into(), ..Config::default() };
+    let ann = Robot::new(config);
+    ann.click("Connect");
+    ann.sees("Staff");
+    let lines = ann.page.ask(
+        "[...document.querySelectorAll('.room')].map((r) => [r.ariaLabel, ...[...r.querySelectorAll('.rail')].map(
+            (l) => l.className.slice(5) + ' ' + l.style.getPropertyValue('--level'))].join(', '))",
+    );
+    let expected = [
+        "Lobby",
+        "Field, start 1",
+        "North, through 1, turn 1, start 2",
+        "Hill, through 1, turn 2",
+        "South, turn 1",
+        "Staff",
+    ];
+    assert_eq!(lines, json!(expected));
+}

@@ -162,7 +162,10 @@ main, .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 1px 12px
 
 .channels { display: grid; gap: 8px; }
 .rooms { padding: 4px; }
-.room { padding-left: calc(var(--depth) * 18px); }
+.room { --step: 24px; position: relative; padding-left: calc(var(--depth) * var(--step)); }
+.rail { position: absolute; left: calc((var(--level) - 1) * var(--step) + 9px); top: 0; bottom: 0; border-left: 2px solid color-mix(in srgb, var(--weak) 65%, transparent); pointer-events: none; }
+.rail.turn { bottom: auto; width: 12px; height: 17px; border-bottom: 2px solid color-mix(in srgb, var(--weak) 65%, transparent); border-bottom-left-radius: 7px; }
+.rail.start { top: 34px; }
 .name { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 8px; font-weight: 600; }
 .name .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name:hover { background: var(--raised); }

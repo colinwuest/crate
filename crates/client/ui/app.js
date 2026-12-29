@@ -127,7 +127,21 @@ const waiting = (w) =>
 
 // ---- Channels and people
 
-function room(c) {
+/** The lines from a channel down to those inside it: where they are, and which part this is. */
+function rails(all, i) {
+  const { depth } = all[i];
+  const rest = all.slice(i + 1).map((c) => c.depth);
+  // Whether there is another one further down that belongs to the same line.
+  const goesOn = (level) => rest.find((d) => d <= level) === level;
+  const levels = Array.from({ length: depth }, (_, n) => n + 1);
+  return [
+    ...levels.filter(goesOn).map((level) => ["through", level]),
+    depth > 0 && ["turn", depth],
+    rest[0] > depth && ["start", depth + 1],
+  ].filter(Boolean).map(([part, level]) => h("i", { key: `${part} ${level}`, class: `rail ${part}`, style: { "--level": level } }));
+}
+
+function room(c, i, all) {
   const name = c.locked ? `${c.name} (password)` : c.name;
   const join = () => {
     if (c.here) return;
@@ -135,7 +149,8 @@ function room(c) {
     else act({ join: { channel: c.id, password: "" } });
     draw();
   };
-  return h("div", { key: c.id, class: "room", role: "group", "aria-label": name, style: { "--depth": Math.min(c.depth, 6) } },
+  return h("div", { key: c.id, class: "room", role: "group", "aria-label": name, style: { "--depth": c.depth } },
+    rails(all, i),
     h("div", { class: c.here ? "name here" : "name", ondblclick: join, "aria-current": c.here ? "true" : undefined },
       c.symbol && h("span", { class: "emoji", "aria-hidden": "true" }, c.symbol),
       h("span", { class: "text", "data-tip": c.here ? undefined : "Double-click to join" }, c.name),
@@ -177,7 +192,7 @@ function channels() {
   const cards = [];
   for (const c of view.channels) {
     if (c.depth === 0 || !cards.length) cards.push([]);
-    cards.at(-1).push(c);
+    cards.at(-1).push({ ...c, depth: Math.min(c.depth, 6) });
   }
   return h("div", { key: "channels", class: "channels" }, cards.map((c) => h("div", { key: c[0].id, class: "card rooms" }, c.map(room))));
 }

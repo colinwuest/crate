@@ -47,7 +47,7 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
 - At the top: time connected, ping, and packet loss of what you send and hear. Point at it
   for details. The button next to it disconnects. The server's name is in the window's title.
 - **Channels:** double-click one to join it, or press the arrow that appears when the pointer is on it.
-  The number is how many people are there. Channels inside another are set in below it.
+  The number is how many people are there. Lines lead to the channels inside another.
 - **People:** the line turns green while someone talks. Right-click a name to change how
   loud that person is for you.
 - **Chat:** the speech bubble at the bottom opens it, with a number if there is something new. In a

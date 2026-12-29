@@ -115,9 +115,8 @@ fn main() {
                 if name == "Eriksson" {
                     dummy.say(&ToServer::Admin("boss".into())).await.unwrap();
                 }
-                if in_game {
-                    dummy.say(&ToServer::Join { channel: 1, password: String::new() }).await.unwrap();
-                }
+                let channel = if in_game { 1 } else { 3 * u16::from(name == "Novak") };
+                dummy.say(&ToServer::Join { channel, password: String::new() }).await.unwrap();
                 dummy.say(&ToServer::ReadsChat).await.unwrap();
                 for (pause, who, text) in WRITTEN {
                     tokio::time::sleep(Duration::from_millis(pause)).await;
