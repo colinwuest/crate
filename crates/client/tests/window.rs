@@ -734,6 +734,8 @@ fn the_installer_tells_what_went_wrong() {
                 assert_eq!(page.ask(&gone), "gone");
             }
             assert_eq!(page.ask("__TAURI_INTERNALS__.invoke('more')"), Value::Null);
+            let (_never, results) = std::sync::mpsc::channel();
+            setup::Window::new(results).dropped(vec![PathBuf::from("nowhere to put it")]);
         });
     });
 }
@@ -1323,6 +1325,8 @@ fn people_write_to_each_other() {
     soon("news", || (ann.state.lock().chat.channel.unread == 1).then_some(()));
     // A click beside them closes them, one in them does not.
     ann.press(ann.place("Audio"), "left", 1);
+    ann.page.ask("document.querySelector('dialog').dispatchEvent(new PointerEvent('pointerdown', { clientX: 210, clientY: 350, bubbles: true }))");
+    ann.sees("Close settings");
     ann.press(Place { left: 200.0, right: 220.0, top: 2.0, bottom: 6.0 }, "left", 1);
     ann.misses("Close settings");
     ann.sees("Message to Lobby");
@@ -1372,6 +1376,13 @@ fn people_write_to_each_other() {
     soon("nobody to write to", || (ann.page.ask("document.querySelector('textarea').disabled") == true).then_some(()));
     ann.state.lock().say(Some(author), "still there?".into());
     ann.sees("Bob is not here any more.");
+
+    // Nor is there anything to do about people nobody has heard of, or older messages again.
+    for (what, who) in [("open_chat", 999), ("read", 999), ("close_chat", 999)] {
+        ann.page.ask(&format!("__TAURI_INTERNALS__.invoke('act', {{ action: {{ {what}: {who} }} }})"));
+    }
+    ann.state.lock().earlier();
+    ann.sees("Message to Lobby");
 
     // Another channel has a conversation of its own.
     ann.click("Lobby");
@@ -2017,6 +2028,11 @@ fn files_and_pictures() {
     soon("the large one", || (shown("dialog img") == 640).then_some(()));
     ann.click("Close");
     ann.misses("Close");
+    // A click on it closes it as well.
+    ann.click("Picture: map.png");
+    ann.sees("Close");
+    ann.page.ask("document.querySelector('dialog img').click()");
+    ann.misses("Close");
 
     // From others: by a link, and one that is gone.
     let web = acre_dummy::site([("/far.png".to_owned(), picture(20, 10))].into());
@@ -2046,6 +2062,7 @@ fn files_and_pictures() {
 
     // Text from the clipboard is just that. Files need none to go with them, but can get one.
     ann.page.ask("document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: new DataTransfer() }))");
+    ann.page.ask("document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste'))");
     let small = folder.join("small.txt");
     std::fs::write(&small, "x").unwrap();
     second.dropped(vec![small]);
@@ -2095,6 +2112,9 @@ fn files_and_pictures() {
     let huge = File { id: 77, name: "huge.iso".into(), size: 5 << 30, picture: None, link: None };
     state.lock().chat.add(Said { number: 900, files: vec![huge], ..said(author, "Mods") }, None);
     ann.sees("5.0 GB");
+    let more = File { id: 78, name: "more.zip".into(), size: 20 << 20, picture: None, link: None };
+    state.lock().chat.add(Said { number: 901, files: vec![more], ..said(author, "More") }, None);
+    ann.sees("20 MB");
     ann.page.ask("document.querySelector('[aria-label=\"huge.iso\"] [aria-label=Save]').click()");
     soon("a failure", || state.lock().transfers.downloads.get(&77)?.error.clone());
     ann.misses("5.0 GB");

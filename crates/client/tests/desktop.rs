@@ -153,7 +153,10 @@ fn questions_and_the_clipboard() {
     std::fs::create_dir_all(&root).unwrap();
     let file = root.join("plan.txt");
     std::fs::write(&file, "x").unwrap();
-    assert_eq!(choosing(desktop, Some(&file)), [file]);
+    // It gives back whole names, even if it was given one with a short form in it.
+    let whole = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
+    let chosen = choosing(desktop, Some(&file));
+    assert_eq!(chosen.iter().map(|p| whole(p)).collect::<Vec<_>>(), [whole(&file)]);
     assert!(choosing(desktop, None).is_empty());
 
     // The test voice puts its script where it can be pasted from.

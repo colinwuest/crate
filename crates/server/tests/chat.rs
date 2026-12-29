@@ -514,6 +514,57 @@ async fn roles_decide_who_may_do_what() {
     server.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_bans_those_above_them() {
+    let warden = RoleConfig { ban: true, ..role("Warden", "keys") };
+    let config = Config { admin_password: "boss".into(), roles: vec![warden, role("Guest", "")], ..config() };
+    let server = start(config);
+    let (mut ann, mut bob) = (reader(server, "Ann").await, reader(server, "Bob").await);
+    become_(&mut ann, "boss").await;
+    become_(&mut bob, "keys").await;
+    let ban = |id| ToServer::Order(Order::Ban { id, reason: String::new() });
+    bob.say(&ban(ann.id)).await.unwrap();
+    assert_eq!(told(&mut bob).await, "Their role is higher than yours.");
+    // Nor after they have left.
+    let id = ann.id;
+    ann.connection.close(0u32.into(), b"");
+    bob.wait(|m| if let ToClient::Left(who) = m { Some(*who) } else { None }).await.unwrap();
+    bob.say(&ban(id)).await.unwrap();
+    assert_eq!(told(&mut bob).await, "Their role is higher than yours.");
+    reader(server, "Ann").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_history_nothing_outlasts_the_server() {
+    let mut server = Lasting::start("forgetful", Config { chat_history: 0, ..config() }).await;
+    let (mut ann, mut bob) = (reader(server.address, "Ann").await, reader(server.address, "Bob").await);
+    write(&mut ann, None, "Not for long").await;
+    assert_eq!(bob.wait(said).await.unwrap().text, "Not for long");
+    server.restart().await;
+    assert_eq!(read(&mut reader(server.address, "Cat").await).await, []);
+    server.stop().await;
+    assert!(!server.folder.join("chat").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chat_goes_on_when_it_cannot_be_saved() {
+    let mut server = Lasting::start("unsaved", config()).await;
+    let chat = server.folder.join("chat");
+    std::fs::remove_dir_all(&chat).unwrap();
+    std::fs::write(&chat, "in the way").unwrap();
+    let (mut ann, mut bob) = (reader(server.address, "Ann").await, reader(server.address, "Bob").await);
+    for text in ["one", "two"] {
+        write(&mut ann, None, text).await;
+        assert_eq!(bob.wait(said).await.unwrap().text, text);
+    }
+    // From before it could ask for them properly.
+    let mut old = join(server.address, "Old").await;
+    old.say(&ToServer::Earlier(99)).await.unwrap();
+    assert_eq!(read(&mut old).await, []);
+    assert_eq!(read(&mut reader(server.address, "Cat").await).await.len(), 2);
+    server.stop().await;
+}
+
 /// The smallest thing that passes for a picture.
 fn png() -> Vec<u8> {
     let start = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x01\0\0\0\0\x80".to_vec();

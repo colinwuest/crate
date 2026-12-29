@@ -343,6 +343,8 @@ mod tests {
         drop(Reserved::new(&folder, ".hidden").unwrap());
         assert!(!folder.join(".hidden").exists());
         assert!(Reserved::new(&folder.join("not there"), "x").is_err());
+        (4..1000).for_each(|n| std::fs::write(folder.join(format!("a ({n}).tar")), "").unwrap());
+        assert!(Reserved::new(&folder, "a.tar").is_err(), "it does not look for one for ever");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
