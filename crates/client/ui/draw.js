@@ -29,7 +29,8 @@ function change(element, name, value, before) {
   } else if (name.startsWith("on")) {
     element[name] = value;
   } else if (name === "style") {
-    for (const [property, v] of Object.entries(value)) element.style.setProperty(property, v);
+    for (const property of Object.keys(before ?? {})) if (!(property in (value ?? {}))) element.style.removeProperty(property);
+    for (const [property, v] of Object.entries(value ?? {})) element.style.setProperty(property, v);
   } else if (value === undefined || value === null || value === false) {
     element.removeAttribute(name);
   } else {

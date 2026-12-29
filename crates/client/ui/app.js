@@ -572,6 +572,9 @@ function question() {
   }
   const { kind, id, name } = dialog;
   const close = closeDialog;
+  // They may have left, or the connection may be gone.
+  const those = kind === "password" ? view.channels : view.channels.flatMap((c) => c.people);
+  if (!those.some((t) => t.id === id && t.name === name)) return (dialog = null);
   const [title, what] = { password: [`Password for ${name}`, "Join"], kick: [`Kick ${name}?`, "Kick"], ban: [`Ban ${name}?`, "Ban"] }[kind];
   const submit = (e) => {
     e.preventDefault();
@@ -633,9 +636,23 @@ const installer = ({ error }) =>
 
 const wide = () => innerWidth >= WIDE;
 
+let drawing = false;
 function draw() {
+  // Taking away what has the focus can ask for it again: first this one has to be complete.
+  if (drawing) return queueMicrotask(draw);
+  drawing = true;
+  try {
+    drawAll();
+  } finally {
+    drawing = false;
+  }
+}
+
+function drawAll() {
   isOld(view.actions < sent);
   if (view.setup) return fill(document.body, [installer(view.setup)]);
+  // The next server has other messages.
+  if (view.login) { editing = null; drafts.clear(); }
   const chats = chatShown();
   const pane = view.settings ? settings(view.settings) : chats && chat(view.chat);
   const both = Boolean(pane && view.statistics && wide());

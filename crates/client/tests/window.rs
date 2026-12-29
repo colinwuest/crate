@@ -1797,9 +1797,24 @@ fn roles_have_colours_and_can_be_given() {
     }
 
     // To be nobody special again.
+    ann.click("Chat");
+    ann.misses("Message to Lobby");
     let id = ann.state.lock().online().unwrap().id;
     ann.state.lock().give_role(id, 3);
     ann.sees("You have no role any more.");
+    soon("no colour", || (color("Ann") == "").then_some(()));
+
+    // Nor is anything left of it, or of what was open, after leaving.
+    ann.state.lock().become_admin("olympus".into());
+    soon("our colour again", || (color("Ann") == "#e0a030").then_some(()));
+    let parts = || ann.page.ask("[...document.body.children].map((e) => e.localName + '.' + e.className.split(' ')[0])");
+    ann.right_click("Bob");
+    ann.click("Kick…");
+    ann.sees("Kick Bob?");
+    // As when the connection breaks: the question is in front of everything.
+    ann.page.ask("__TAURI_INTERNALS__.invoke('act', { action: 'disconnect' }); 0");
+    ann.sees("Your name");
+    soon("nothing but the start", || (parts() == json!(["div.all", "main.", "footer."])).then_some(()));
 }
 
 /// A picture that can really be shown.

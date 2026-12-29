@@ -70,6 +70,7 @@ impl Page {
         loop {
             let answer = self.send("Runtime.evaluate", json!({ "expression": there }), Duration::from_secs(1));
             if answer.is_ok_and(|a| a.is_some_and(|a| a["result"]["value"] == true)) {
+                self.ask("window.failures = []; addEventListener('error', (e) => failures.push(e.message)); 0");
                 return;
             }
             assert!(start.elapsed() < Duration::from_secs(20), "the page stays empty");
@@ -163,9 +164,15 @@ impl Drop for Page {
                 std::fs::write(PathBuf::from(folder).join(name), run.to_string()).unwrap();
             }
         }
+        // What goes wrong in there leaves half of a page behind, which not every test would see.
+        let failures = (!self.ended() && !std::thread::panicking())
+            .then(|| self.try_call("Runtime.evaluate", json!({ "expression": "failures.join()" })))
+            .flatten()
+            .map(|a| a["result"]["value"].as_str().unwrap_or_default().to_owned());
         // It may have closed itself.
         let _ = self.window.close();
         let ended = self.thread.take().unwrap().join();
         assert!(ended.is_ok() || std::thread::panicking());
+        assert_eq!(failures.unwrap_or_default(), "", "in the page");
     }
 }
