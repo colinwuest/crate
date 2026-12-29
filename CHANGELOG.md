@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.2.2
 
 - Voices arrive 10 ms sooner: they travel in packets of 10 ms instead of 20. Older
   versions still work with this one, but their listeners can hear short gaps on a bad line.

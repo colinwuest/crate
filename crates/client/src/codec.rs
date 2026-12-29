@@ -11,7 +11,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use unsafe_libopus::*;
 
 pub const PACKET: usize = 480;
-/// What CRATE 0.2 sends, and all that its server has room for.
+/// What CRATE sent before 0.2.2, and all that servers from then have room for.
 pub const LONG_PACKET: usize = 960;
 /// Bits per second, unless the server asks for something else.
 pub const BITRATE: i32 = 96_000;

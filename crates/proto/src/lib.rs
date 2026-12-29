@@ -243,7 +243,7 @@ pub async fn receive<T: DeserializeOwned>(stream: &mut quinn::RecvStream, limit:
     receive_bytes(stream, limit).await?.map(|b| decode(&b)).transpose()
 }
 
-/// How a server since 0.3 lets somebody in: it adds that voices may come in packets of
+/// How a server since 0.2.2 lets somebody in: it adds that voices may come in packets of
 /// 10 ms, which are twice as many. Clients from before ignore that.
 pub fn encode_welcome(welcome: &ToClient) -> Bytes {
     encode(&(welcome, true))
@@ -293,7 +293,7 @@ async fn receive_bytes(stream: &mut quinn::RecvStream, limit: usize) -> Result<O
     Ok(Some(body))
 }
 
-/// One voice packet of 10 ms, or of 20 from before CRATE 0.3.
+/// One voice packet of 10 ms, or of 20 from before CRATE 0.2.2.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Voice {
     pub sequence: u16,
@@ -379,8 +379,8 @@ mod tests {
         let answer = ToClient::Notice("in".into());
         let new = encode_welcome(&answer);
         assert_eq!(decode_answer(&new[4..]).unwrap(), (answer.clone(), true));
-        assert_eq!(decode::<ToClient>(&new[4..]).unwrap(), answer, "as CRATE 0.2 reads it");
-        assert_eq!(decode_answer(&encode(&answer)[4..]).unwrap(), (answer, false), "from a server of 0.2");
+        assert_eq!(decode::<ToClient>(&new[4..]).unwrap(), answer, "as CRATE 0.2.1 reads it");
+        assert_eq!(decode_answer(&encode(&answer)[4..]).unwrap(), (answer, false), "from a server of 0.2.1");
         assert!(decode_answer(&[]).is_err());
     }
 

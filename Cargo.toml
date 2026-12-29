@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/proto", "crates/update", "crates/server", "crates/client", "crates/oracle", "crates/dummy"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/colinwuest/crate"

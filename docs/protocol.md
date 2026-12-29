@@ -30,7 +30,7 @@ most 4 KiB to the server and 256 KiB to the client.
 | Server to client | |
 | --- | --- |
 | `Refused` | Reason in words; the connection then closes |
-| `Welcome` | Own id, server name, rules for voices, channels, users. Since 0.3 followed by a byte, 1, if voices may come in packets of 10 ms |
+| `Welcome` | Own id, server name, rules for voices, channels, users. Since 0.2.2 followed by a byte, 1, if voices may come in packets of 10 ms |
 | `Joined`, `Left`, `Moved`, `Status` | Changes to other users |
 | `Plugin` | With the sender's id, filled in by the server |
 | `Notice` | Text to show |
@@ -44,9 +44,9 @@ dropped.
 
 ### Voice
 
-One datagram per packet of 10 ms, little-endian. Clients of 0.2 send packets of 20 ms, and so
-does everyone on a server of 0.2, which would drop more than 75 packets a second. The Opus data
-says which it is.
+One datagram per packet of 10 ms, little-endian. Clients before 0.2.2 send packets of
+20 ms, and so does everyone on a server from then, which would drop more than 75 packets a
+second. The Opus data says which it is.
 
 
 | Field | Bytes | |
