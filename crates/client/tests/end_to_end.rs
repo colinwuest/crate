@@ -474,8 +474,8 @@ fn a_bad_connection() {
     let server = serve(&runtime, ([127, 0, 0, 1], 0).into(), &Identity::generate().unwrap()).unwrap();
     let loss = Arc::new(AtomicU32::new(0));
     let names = |n: &str| pipe::Names {
-        from_us: format!(r"\\.\pipe\acre_bad_{n}_from"),
-        to_us: format!(r"\\.\pipe\acre_bad_{n}_to"),
+        from_us: format!(r"\\.\pipe\acre_bad_{}_{n}_from", std::process::id()),
+        to_us: format!(r"\\.\pipe\acre_bad_{}_{n}_to", std::process::id()),
         logs: None,
     };
     let alice = Player::new("Alice", rough_line(server.address, loss.clone()), &names("alice"));

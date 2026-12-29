@@ -46,6 +46,8 @@ jobs:
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
       - name: Tests
+        env:
+          RUST_TEST_THREADS: 1 # some measure times
         run: cargo test --locked --workspace
       - name: Build
         shell: bash

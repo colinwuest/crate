@@ -44,6 +44,9 @@ jobs:
       - name: Tests, and how much of the code they run
         id: tests
         # Less than at home: there is no sound card, and no graphics for the real window.
+        # One at a time, as some measure times, and this computer is slow.
+        env:
+          RUST_TEST_THREADS: 1
         run: |
           $log = "$env:RUNNER_TEMP/tests.log"
           cargo llvm-cov --no-fail-fast --locked --workspace --exclude acre-oracle --lcov --output-path "$env:RUNNER_TEMP/lcov.info" 2>&1 | Tee-Object $log
