@@ -167,6 +167,7 @@ fn main() {
             server: if screen == "login" { "voice.example.org".into() } else { address.to_string() },
             country: Shown::Chosen("CA".into()),
             talk_key: Some(86),
+            chat_open: screen == "wide",
             ..Config::default()
         },
         None,
@@ -299,7 +300,8 @@ fn main() {
         stage.act(json!({ "open_settings": true })).unwrap();
     }
     if screen == "wide" {
-        options.size = (960.0, 780.0);
+        // Which the chat makes twice as wide.
+        options.size = (480.0, 780.0);
     }
     options.theme = Some(if dark { tauri::Theme::Dark } else { tauri::Theme::Light });
     options.folder = std::env::temp_dir().join(format!("crate-scene-{}", if dark { "dark" } else { "light" }));
@@ -319,7 +321,7 @@ fn main() {
         };
         return gui::show(stage, options, later).unwrap();
     };
-    let size = options.size;
+    let size = (options.size.0 * if screen == "wide" { 2.0 } else { 1.0 }, options.size.1);
     let page = page::Page::open(stage, options, (size.0 as u32, size.1 as u32));
     std::thread::sleep(Duration::from_secs(3));
     let first = if screen == "ban" { ban } else { arguments.get(3).map_or("0", String::as_str) };

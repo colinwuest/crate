@@ -26,7 +26,7 @@ let picker = null; // { number, x, y, above } of a message
 let editing = null; // the number of a message
 let tip = null; // { text, x, y }
 let part = "audio"; // of the settings
-let chatting = false; // in a window too narrow for both
+let writing = false; // wanted since the chat was opened
 const drafts = new Map(); // by conversation
 /** From this width on, what is open is beside the channels, not instead of them. */
 const WIDE = 760;
@@ -306,12 +306,13 @@ function settings(s) {
 
 // ---- Chat
 
-/** Beside the channels it stays as it was the last time; instead of them it is only for now. */
-const chatShown = () => Boolean(view.chat) && (wide() ? view.chat_beside : chatting);
+/** The program makes room for it beside the channels. Where there is none, it is instead of them. */
+const chatShown = () => Boolean(view.chat) && view.chat_open;
 function showChat(show) {
-  if (wide()) set("chat_beside", show);
-  else chatting = show;
-  draw();
+  writing = show;
+  // Drawn when the window has its new size, or when the program says so.
+  view.chat_open = show;
+  set("chat_open", show);
 }
 
 function writeTo(who) {
@@ -494,7 +495,7 @@ function chat({ talks, lines, more, uploads, files }) {
       files && iconButton("clip", "Send files", () => act("attach"), { key: "attach", disabled: !open.here }),
       h("textarea", {
         key: "text", name: "text", rows: 1, maxlength: 500, "aria-label": `Message to ${open.name}`, placeholder: `Message to ${open.name}`, disabled: !open.here,
-        born: (t) => { t.value = drafts.get(to) ?? ""; if (to || !wide()) t.focus(); },
+        born: (t) => { t.value = drafts.get(to) ?? ""; if (to || writing) t.focus(); writing = false; },
         oninput: (e) => drafts.set(to, e.target.value),
         onpaste: paste,
         onkeydown: (e) => {
@@ -537,7 +538,7 @@ function controls() {
       symbol("game", game.connected ? ["Arma 3 connected", game.version].filter(Boolean).join(", ") : "Waiting for Arma 3", game.connected ? "game good" : "game"),
       small("microphone", mic ? "Mic is off" : "Mute mic", mic, () => act({ mute: { microphone: !mic, sound } })),
       small("sound", sound ? "Sound is off" : "Mute sound", sound, () => act({ mute: { microphone: mic, sound: !sound } })),
-      view.chat && !(wide() && chatShown()) && small("speech", "Chat", false, () => showChat(!chatShown()), chatShown(), unread),
+      view.chat && small("speech", "Chat", false, () => showChat(!chatShown()), chatShown(), unread),
       small("settings", "Settings", false, () => openSettings(true))));
 }
 

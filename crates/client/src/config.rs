@@ -57,8 +57,8 @@ pub struct Config {
     /// Whose flag others see next to our name.
     pub country: Shown,
 
-    /// Show the chat beside the channels in a wide window.
-    pub chat_beside: bool,
+    /// The window is wider with it.
+    pub chat_open: bool,
 
     /// Where the window was when it was last closed.
     #[cfg(windows)]
@@ -96,7 +96,7 @@ impl Default for Config {
             follow_game: true,
             automatic_updates: true,
             country: Shown::default(),
-            chat_beside: true,
+            chat_open: false,
             #[cfg(windows)]
             window: None,
             people: BTreeMap::new(),
@@ -195,7 +195,7 @@ mod tests {
         for country in [Shown::Windows, Shown::Nothing, Shown::Chosen("SE".into())] {
             let people = BTreeMap::from([("Bob".to_owned(), 0.5)]);
             #[cfg(windows)]
-            let window = Some(Place { x: -5, y: 7, width: 420.0, height: 640.5, maximized: true });
+            let window = Some(Place { x: -5, y: 7, width: 420.0, height: 640.5, maximized: true, beside: Some(500.0) });
             let c = Config {
                 country,
                 people,

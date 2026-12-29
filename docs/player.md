@@ -50,9 +50,10 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
   The number is how many people are there. Lines lead to the channels inside another.
 - **People:** the line turns green while someone talks. Right-click a name to change how
   loud that person is for you.
-- **Chat:** the speech bubble at the bottom opens it, with a number if there is something new. In a
-  window made wide enough it is beside the channels. The arrows at its top right hide it. The first tab is the channel
-  you are in. To write to one person, double-click the name, or right-click it and choose
+- **Chat:** the speech bubble at the bottom opens it, with a number if there is something new. The
+  window gets wider for it, and smaller again when you hide it with the same button or the arrows
+  at its top right. If you drag the window to another width, that is how wide it gets the next
+  time. The first tab is the channel you are in. To write to one person, double-click the name, or right-click it and choose
   *Message*. Enter sends, Shift+Enter starts a new line.
   Some servers have no chat.
   - **Point at a message** to react to it, or, if it is yours, to edit or delete it. The up arrow

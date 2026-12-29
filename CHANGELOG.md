@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Text chat.** Each channel has one, and *Message* in the menu of a name writes to that person
-  alone. A button next to the ones for muting opens it; in a wide window it is
-  beside the channels, until you hide it with the arrows above it.
+  alone. A button next to the ones for muting opens it beside the channels. The window gets
+  wider for it, and smaller again when you hide it.
   - Reactions: point at a message and click the smiley, or click a reaction to join in.
   - Edit and delete what you wrote. Others see *(edited)*, or that a message was deleted.
   - Files: with the paper clip, by dropping them on the window, or from the clipboard. Up to

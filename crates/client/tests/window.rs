@@ -1341,19 +1341,19 @@ fn people_write_to_each_other() {
     ann.page.ask("dispatchEvent(new Event('focus'))");
     ann.click("Hide chat");
     ann.misses("Message to Lobby");
-    assert!(ann.config().chat_beside, "that is about wide windows");
+    assert!(!ann.config().chat_open);
 
-    // With more room there is no need to choose.
+    // With more room it is not instead of the channels.
+    ann.click("Chat");
+    ann.sees("Message to Lobby");
     ann.page.resize(900, 700);
-    ann.misses("Chat (");
     soon("both", || (count(".both .channels") == 1 && count(".both .lines") == 1).then_some(()));
-    // But one can, and it stays like that.
     ann.click("Hide chat");
-    ann.until("a hidden chat", |c| !c.chat_beside);
+    ann.until("a hidden chat", |c| !c.chat_open);
     ann.misses("Message to Lobby");
     write(&mut bob, None, "Anybody there?");
     ann.click("Chat (1 new)");
-    ann.until("the chat", |c| c.chat_beside);
+    ann.until("the chat", |c| c.chat_open);
     ann.sees("Anybody there?");
     ann.click("Hide chat");
     // Moves the buttons.
@@ -1404,7 +1404,7 @@ fn a_window_opens_where_it_was() {
     let state = State::new(Config::default(), None).shared();
     let mut app =
         App::new("nothing.exe".into(), state.clone(), Network::new(state.clone()).unwrap(), Update::default());
-    let place = |x, maximized| gui::Place { x, y: 20, width: 500.0, height: 600.0, maximized };
+    let place = |x, maximized| gui::Place { x, y: 20, width: 500.0, height: 600.0, maximized, beside: None };
     app.leave(place(10, false));
     app.leave(place(-8, true));
     assert_eq!(state.lock().config.window, Some(place(10, true)), "for when it is made smaller again");
@@ -1416,6 +1416,87 @@ fn a_window_opens_where_it_was() {
     assert!((size.width - 500.0).abs() < 2.0, "{size:?}");
     drop(page);
     assert_eq!(state.lock().config.window, Some(place(30, false)), "not where nobody would find it");
+}
+
+#[test]
+fn the_window_is_wider_with_the_chat() {
+    let runtime = Runtime::new().unwrap();
+    let (server, stop) = serve(&runtime);
+    let state = State::new(
+        Config { name: "Ann".into(), server: server.to_string(), password: "sesame".into(), ..Config::default() },
+        None,
+    )
+    .shared();
+    let app = App::new("nothing.exe".into(), state.clone(), Network::new(state.clone()).unwrap(), Update::default());
+    let options = gui::Options { smallest: Some((340.0, 420.0)), ..window((420.0, 640.0)) };
+    let ann = Robot { page: Page::open(Box::new(app), options, (420, 700)), state, update: Update::default() };
+    let window = ann.page.window.clone();
+    let scale = window.scale_factor().unwrap();
+    let is = |expected: f64| {
+        soon(&format!("a width of {expected}"), || {
+            let size = window.inner_size().unwrap().to_logical::<f64>(scale);
+            ((size.width - expected).abs() < 2.0 && (size.height - 640.0).abs() < 2.0).then_some(())
+        });
+    };
+    let drag = |width: f64| window.set_size(tauri::LogicalSize::new(width, 640.0)).unwrap();
+    ann.click("Connect");
+    ann.click("Chat");
+    ann.sees("Message to Lobby");
+    is(900.0);
+    ann.click("Hide chat");
+    is(420.0);
+    // As wide as somebody has made it, but never without use.
+    for (dragged, again) in [(1000.0, 1000.0), (500.0, 1000.0)] {
+        ann.click("Chat");
+        ann.sees("Hide chat");
+        soon("more room", || (window.inner_size().unwrap().width as f64 / scale > 800.0).then_some(()));
+        drag(dragged);
+        is(dragged);
+        ann.click("Hide chat");
+        is(420.0);
+        ann.click("Chat");
+        is(again);
+        ann.click("Hide chat");
+        is(420.0);
+    }
+    // Smaller than before is how somebody wants it.
+    ann.click("Chat");
+    is(1000.0);
+    drag(400.0);
+    is(400.0);
+    ann.click("Hide chat");
+    ann.misses("Message to Lobby");
+    is(400.0);
+    drag(420.0);
+    is(420.0);
+
+    // At the edge of the screen it moves, and back. Above it, where nobody sees that.
+    let area = *window.primary_monitor().unwrap().unwrap().work_area();
+    let right = area.position.x + area.size.width as i32;
+    let start = right - window.outer_size().unwrap().width as i32 - 10;
+    let at = || window.outer_position().unwrap().x;
+    window.set_position(tauri::PhysicalPosition::new(start, -30_000)).unwrap();
+    ann.click("Chat");
+    is(1000.0);
+    soon("all of it on the screen", || (at() + window.outer_size().unwrap().width as i32 == right).then_some(()));
+    ann.click("Hide chat");
+    is(420.0);
+    soon("where it was", || (at() == start).then_some(()));
+
+    // It is as wide until somebody disconnects, not only as long as there is a connection.
+    ann.click("Chat");
+    is(1000.0);
+    drop(stop);
+    ann.sees("Reconnecting");
+    ann.sees("Cancel");
+    is(1000.0);
+    ann.click("Cancel");
+    ann.sees("Your name");
+    is(420.0);
+    assert!(ann.config().chat_open, "for the next time");
+    // Then there is room at once.
+    ann.click("Connect");
+    is(1000.0);
 }
 
 #[test]
@@ -1669,7 +1750,7 @@ fn messages_are_edited_and_deleted() {
     ann.sees("Buy silver");
     delete("Everything by Bob in this channel");
     ann.misses("Buy silver");
-    assert!(ann.state.lock().chat.channel.find(theirs).is_none());
+    soon("all of it to go", || ann.state.lock().chat.channel.find(theirs).is_none().then_some(()));
     ann.sees("Line 67");
     // Somebody else can, too.
     let mine = ann.state.lock().chat.channel.lines.back().unwrap().number;
@@ -1941,6 +2022,8 @@ fn files_and_pictures() {
     let web = acre_dummy::site([("/far.png".to_owned(), picture(20, 10))].into());
     tell(&mut bob, ToServer::Say { to: None, text: format!("{web}/far.png"), files: vec![] });
     ann.click("Picture: far.png");
+    // Until then the buttons below it move.
+    soon("the large one", || (shown("dialog img") == 20).then_some(()));
     ann.click("Open link");
     soon("the browser", || (*VISITED.lock().unwrap() == [format!("{web}/far.png")]).then_some(()));
     ann.click("Close");

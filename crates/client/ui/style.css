@@ -132,7 +132,7 @@ select:hover { background: var(--hover); }
 /* ---- In the middle */
 
 /* Beside each other, if there is room. */
-body.both { display: grid; grid-template: "above pane" auto "news pane" auto "main pane" 1fr "below pane" auto / minmax(330px, 2fr) 3fr; }
+body.both { display: grid; grid-template: "above pane" auto "news pane" auto "main pane" 1fr "below pane" auto / minmax(330px, 420px) minmax(430px, 1fr); }
 .both .statistics { grid-area: above; }
 .both .all.news { grid-area: news; }
 .both main { grid-area: main; }

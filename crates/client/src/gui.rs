@@ -12,14 +12,15 @@ use std::time::Duration;
 use tauri::ipc::Response;
 use tauri::utils::config::Color;
 use tauri::{
-    AppHandle, DragDropEvent, Monitor, PhysicalPosition, State, Theme, UserAttentionType, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, DragDropEvent, LogicalSize, Monitor, PhysicalPosition, State, Theme, UserAttentionType, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tokio::sync::Notify;
 
 pub trait Stage: Send {
     /// What there is to see, with the `title` of the window. Its button in the taskbar
-    /// flashes whenever `calls` goes up. Nothing: time to close.
+    /// flashes whenever `calls` goes up. It is wider while it is to be `wide`. Nothing: time
+    /// to close.
     fn view(&mut self) -> Option<Value>;
     /// What somebody has done.
     fn act(&mut self, action: Value) -> anyhow::Result<()>;
@@ -49,6 +50,21 @@ pub struct Place {
     pub width: f64,
     pub height: f64,
     pub maximized: bool,
+    /// How much wider it is when it is to be wide, which is not in `width`.
+    #[serde(default)]
+    pub beside: Option<f64>,
+}
+
+/// How much wider windows get, unless somebody has chosen otherwise by dragging their edge,
+/// and the least that makes sense.
+const BESIDE: (f64, f64) = (480.0, 430.0);
+
+/// How a window was before it was made wide.
+#[derive(Clone, Copy)]
+struct Narrow {
+    width: f64,
+    /// From where to where it had to move to stay on the screen.
+    moved: Option<(i32, i32)>,
 }
 
 impl Place {
@@ -83,7 +99,34 @@ struct Screen {
     /// And how many actions it has seen.
     stage: Mutex<(Option<Box<dyn Stage>>, u64)>,
     last: Mutex<Last>,
+    room: Mutex<Room>,
+    /// Held by whoever is changing the size.
+    fitting: Mutex<()>,
     acted: Notify,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Room {
+    /// Whether there should be more.
+    wide: bool,
+    /// If there is.
+    narrow: Option<Narrow>,
+    beside: Option<f64>,
+}
+
+impl Room {
+    /// Where the window is without what it is wider now.
+    fn narrow(&self, mut place: Place) -> Place {
+        place.beside = self.beside;
+        if let Some(narrow) = self.narrow.filter(|_| !place.maximized) {
+            let more = place.width - narrow.width;
+            place.beside = Some(more).filter(|m| *m >= BESIDE.1).or(self.beside);
+            // Somebody may have made it even smaller, or moved it.
+            place.width = place.width.min(narrow.width);
+            place.x = narrow.moved.filter(|m| m.1 == place.x).map_or(place.x, |m| m.0);
+        }
+        place
+    }
 }
 
 /// The last view.
@@ -113,6 +156,7 @@ impl Screen {
         view["actions"] = stage.1.into();
         let mut last = self.last.lock();
         drop(stage);
+        self.room.lock().wide = view["wide"] == true;
         let text = view.to_string();
         if text != last.text {
             let new = view["title"].as_str().unwrap_or("CRATE");
@@ -132,11 +176,51 @@ impl Screen {
         Seen::New(view.to_string())
     }
 
+    /// Makes the window wider or narrower, if that is due. Nothing is locked meanwhile that the
+    /// thread of the window could be waiting for, as it has to answer.
+    fn fit(&self, window: &WebviewWindow) -> tauri::Result<()> {
+        let Some(_only_one) = self.fitting.try_lock() else { return Ok(()) };
+        let mut room = *self.room.lock();
+        // A maximized one has to wait until it is not.
+        if room.wide == room.narrow.is_some() || window.is_maximized()? || window.is_minimized()? {
+            return Ok(());
+        }
+        let (at, outer, inner) = (window.outer_position()?, window.outer_size()?, window.inner_size()?);
+        let scale = window.scale_factor()?;
+        let size = inner.to_logical::<f64>(scale);
+        let (width, height) = (size.width, size.height);
+        let place = Place { x: at.x, y: at.y, width, height, maximized: false, beside: None };
+        let (width, x) = if room.narrow.is_some() {
+            let place = room.narrow(place);
+            (room.narrow, room.beside) = (None, place.beside);
+            (place.width, place.x)
+        } else {
+            let frame = outer.width.saturating_sub(inner.width);
+            let more = (room.beside.unwrap_or(BESIDE.0) * scale) as u32;
+            let screen = window.current_monitor()?.map(|m| *m.work_area());
+            let (wider, x) = screen.map_or((outer.width + more, at.x), |s| {
+                let wider = (outer.width + more).min(s.size.width).max(outer.width);
+                let last = s.position.x + s.size.width as i32 - wider as i32;
+                (wider, at.x.min(last))
+            });
+            room.narrow = Some(Narrow { width: size.width, moved: (x != at.x).then_some((at.x, x)) });
+            (f64::from(wider - frame) / scale, x)
+        };
+        if x != at.x {
+            window.set_position(PhysicalPosition::new(x, at.y))?;
+        }
+        window.set_size(LogicalSize::new(width, size.height))?;
+        let mut now = self.room.lock();
+        (now.narrow, now.beside) = (room.narrow, room.beside);
+        Ok(())
+    }
+
     fn leave(&self, window: &WebviewWindow) {
         let place = || {
-            let (at, size) = (window.outer_position()?, window.inner_size()?.to_logical(window.scale_factor()?));
-            let place =
-                Place { x: at.x, y: at.y, width: size.width, height: size.height, maximized: window.is_maximized()? };
+            let (at, size) = (window.outer_position()?, window.inner_size()?.to_logical::<f64>(window.scale_factor()?));
+            let (width, height, maximized) = (size.width, size.height, window.is_maximized()?);
+            let place = Place { x: at.x, y: at.y, width, height, maximized, beside: None };
+            let place = self.room.lock().narrow(place);
             // While it is minimized it is nowhere.
             Ok::<_, tauri::Error>(Some(place).filter(|p| p.is_on(screens(window))))
         };
@@ -158,7 +242,11 @@ async fn look(window: WebviewWindow, screen: State<'_, Arc<Screen>>, known: u64)
     // Does nothing if the window is in front.
     let call = || drop(window.request_user_attention(Some(UserAttentionType::Informational)));
     loop {
-        match screen.look(known, |title| drop(window.set_title(title)), call) {
+        let seen = screen.look(known, |title| drop(window.set_title(title)), call);
+        if !matches!(seen, Seen::Over) {
+            let _ = screen.fit(&window);
+        }
+        match seen {
             Seen::New(text) => return Ok(Response::new(text)),
             Seen::Same(pause) => drop(tokio::time::timeout(pause, screen.acted.notified()).await),
             Seen::Over => {
@@ -212,7 +300,13 @@ fn countries() -> Vec<(&'static str, &'static str)> {
 
 /// Shows `stage` until its window is closed. `ready` gets the window before anything is in it.
 pub fn show(stage: Box<dyn Stage>, options: Options, ready: impl FnOnce(&WebviewWindow)) -> tauri::Result<()> {
-    let screen = Screen { stage: Mutex::new((Some(stage), 0)), last: Default::default(), acted: Notify::new() };
+    let screen = Screen {
+        stage: Mutex::new((Some(stage), 0)),
+        last: Default::default(),
+        room: Mutex::new(Room { beside: options.place.and_then(|p| p.beside), ..Room::default() }),
+        fitting: Mutex::default(),
+        acted: Notify::new(),
+    };
     let screen = Arc::new(screen);
     let pictures = screen.clone();
     let app = tauri::Builder::default()
@@ -296,9 +390,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_is_remembered_is_the_window_without_the_chat() {
+        let narrow = |width, moved, beside, x, now, maximized| {
+            let room = Room { wide: true, narrow: Some(Narrow { width, moved }), beside };
+            let place = room.narrow(Place { x, y: 7, width: now, height: 640.0, maximized, beside: None });
+            (place.x, place.width, place.beside)
+        };
+        assert_eq!(narrow(420.0, None, None, 5, 1000.0, false), (5, 420.0, Some(580.0)));
+        assert_eq!(narrow(420.0, Some((90, 5)), None, 5, 900.0, false), (90, 420.0, Some(480.0)));
+        assert_eq!(narrow(420.0, Some((90, 5)), None, 6, 900.0, false), (6, 420.0, Some(480.0)), "moved since");
+        assert_eq!(narrow(420.0, None, Some(600.0), 5, 380.0, false), (5, 380.0, Some(600.0)), "smaller since");
+        assert_eq!(narrow(420.0, None, Some(600.0), 0, 1900.0, true), (0, 1900.0, Some(600.0)));
+    }
+
+    #[test]
     fn a_window_does_not_open_where_nobody_sees_it() {
         let screens = [[0, 0, 1920, 1080], [-1280, 100, 0, 900]];
-        let there = |x, y| Place { x, y, width: 420.0, height: 640.0, maximized: false }.is_on(screens);
+        let there = |x, y| Place { x, y, width: 420.0, height: 640.0, maximized: false, beside: None }.is_on(screens);
         assert!(there(0, 0) && there(-8, -8) && there(1500, 900) && there(-1280, 100));
         assert!(!there(-1280, 0) && !there(1900, 50) && !there(100, 1080) && !there(-32_000, -32_000));
         assert!(!there(i32::MAX, i32::MAX) && !there(i32::MIN, i32::MIN));
