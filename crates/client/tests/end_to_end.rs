@@ -767,6 +767,12 @@ fn a_full_server() {
     });
     assert!(arrival.elapsed() < Duration::from_secs(5), "{:?}", arrival.elapsed());
 
+    // This is about Alice's PC. The server and everybody's ears are not on it in reality,
+    // and passing 20 voices to all of them would keep a small computer busy.
+    for other in &mut others[TALKERS..] {
+        runtime.block_on(other.say(&ToServer::Join { channel: 0, password: String::new() })).unwrap();
+    }
+
     game.send("updateSelf:0,0,0,0,1,0,0,");
     for other in &mut others[..TALKERS] {
         let id = other.id;
@@ -808,7 +814,6 @@ fn a_full_server() {
     assert!(report.loss_in.unwrap() < 0.01, "{report:?}");
     times.sort_unstable();
     println!("10 ms of sound took {:?}, {:?} at 99 %", times[150], times[297]);
-    // At 10 ms it would run late. A PC needs less than one; the build on GitHub, which
-    // measures coverage and runs other tests meanwhile, needs four.
-    assert!(times[150] < Duration::from_millis(6), "{:?}", times[150]);
+    // Far from running late, on slow machines too.
+    assert!(times[150] < Duration::from_millis(4), "{:?}", times[150]);
 }
