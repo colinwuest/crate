@@ -3,6 +3,7 @@
 
 use crate::codec;
 use crate::config::{Activation, Config};
+use crate::echo::{both_sides, Played};
 use crate::jitter::Stream;
 use crate::stats::{Report, Stats, Totals};
 use acre_core::{channel, Action, Engine, Whereabouts, FRAME};
@@ -99,9 +100,9 @@ pub struct State {
     pub transmitting: bool,
     /// What the server wants a voice to take, in bits per second.
     pub voice_bitrate: i32,
-    /// Whether the server allows it.
     /// Samples in one packet; the server has to have room for short ones.
     pub voice_packet: usize,
+    /// Whether the server allows it.
     pub voice_activation: bool,
     /// Loudness of the microphone, 0 to 1, and how speech-like it is.
     pub input_level: f32,
@@ -129,6 +130,8 @@ pub struct State {
     admin_password: Option<String>,
     tried_password: Option<String>,
     mix: Vec<i16>,
+    /// What the speakers got since the microphone last asked, if its echo is to go.
+    played: VecDeque<Played>,
 }
 
 /// What this PC cannot do.
@@ -154,10 +157,10 @@ impl State {
             talk_key_down: false,
             transmitting: false,
             voice_bitrate: codec::BITRATE,
+            voice_packet: codec::PACKET,
             voice_activation: true,
             input_level: 0.0,
             input_speech: 0.0,
-            voice_packet: codec::PACKET,
             problems,
             notices: VecDeque::new(),
             warning: None,
@@ -172,6 +175,7 @@ impl State {
             admin_password: None,
             tried_password: None,
             mix: Vec::new(),
+            played: VecDeque::new(),
         }
     }
 
@@ -615,6 +619,17 @@ impl State {
         if volume != 1.0 {
             acre_core::dsp::gain(out, volume);
         }
+        if self.config.echo_cancellation {
+            // Nobody asks while there is no microphone.
+            self.played.truncate(49);
+            self.played.push_front(both_sides(out, outputs));
+        }
+    }
+
+    /// What has been played since the last time, or nothing if echo may stay.
+    pub fn take_played(&mut self) -> Option<Vec<Played>> {
+        let played = self.played.drain(..).rev().collect();
+        self.config.echo_cancellation.then_some(played)
     }
 }
 

@@ -7,6 +7,7 @@ pub mod config;
 #[cfg(windows)]
 pub mod console;
 pub mod country;
+pub mod echo;
 #[cfg(windows)]
 pub mod install;
 pub mod jitter;

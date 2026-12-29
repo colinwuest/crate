@@ -484,6 +484,8 @@ impl App {
                 line(ui, "Mic volume", |ui| slider(ui, &mut c.microphone_gain, 4.0));
             }
             switch(ui, &mut c.noise_suppression, "Remove background noise");
+            switch(ui, &mut c.echo_cancellation, "Remove echo")
+                .on_hover_text("For speakers instead of a headset: keeps others from hearing themselves");
         });
         section(ui, "Talking", |ui| {
             ui.horizontal(|ui| {

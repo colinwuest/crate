@@ -2,6 +2,7 @@
 
 use crate::codec::Encoder;
 use crate::config::Activation;
+use crate::echo::Canceller;
 use crate::leveler::Leveler;
 use crate::state::Shared;
 use acre_core::FRAME;
@@ -17,6 +18,8 @@ const LOOKBACK: usize = 4;
 pub struct Microphone {
     state: Shared,
     encoder: Encoder,
+    /// Starts afresh whenever it is switched on.
+    canceller: Option<Canceller>,
     denoiser: Box<DenoiseState<'static>>,
     leveler: Leveler,
     input: Vec<f32>,
@@ -32,6 +35,7 @@ impl Microphone {
         Ok(Self {
             state,
             encoder: Encoder::new()?,
+            canceller: None,
             denoiser: DenoiseState::new(),
             leveler: Leveler::default(),
             input: Vec::new(),
@@ -57,12 +61,19 @@ impl Microphone {
     }
 
     fn frame(&mut self, raw: &[f32]) {
-        let (automatic, gain, denoise, by_voice, threshold) = {
-            let s = self.state.lock();
+        let (played, automatic, gain, denoise, by_voice, threshold) = {
+            let mut s = self.state.lock();
+            let played = s.take_played();
             let c = &s.config;
             let gain = if c.automatic_gain { 1.0 } else { c.microphone_gain };
-            (c.automatic_gain, gain, c.noise_suppression, s.activation() == Activation::Voice, c.voice_threshold)
+            let by_voice = s.activation() == Activation::Voice;
+            (played, c.automatic_gain, gain, c.noise_suppression, by_voice, c.voice_threshold)
         };
+        let without_echo = played.map(|p| self.canceller.get_or_insert_default().clean(&p, raw));
+        if without_echo.is_none() {
+            self.canceller = None;
+        }
+        let raw = without_echo.as_deref().unwrap_or(raw);
         let loud: Vec<f32> = raw.iter().map(|s| (s * gain * 32_767.0).clamp(-32_768.0, 32_767.0)).collect();
         let level = (loud.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt() / 32_768.0;
         let mut clean = vec![0.0; FRAME];

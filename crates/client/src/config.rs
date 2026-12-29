@@ -28,6 +28,8 @@ pub struct Config {
     pub microphone_gain: f32,
     pub volume: f32,
     pub noise_suppression: bool,
+    /// For speakers instead of a headset. Off, as it delays the voice by 10 ms.
+    pub echo_cancellation: bool,
     pub activation: Activation,
     /// How sure the detector must be that it hears speech, 0 to 1.
     pub voice_threshold: f32,
@@ -72,6 +74,7 @@ impl Default for Config {
             microphone_gain: 1.0,
             volume: 1.0,
             noise_suppression: true,
+            echo_cancellation: false,
             activation: Activation::PushToTalk,
             voice_threshold: 0.6,
             talk_key: None,

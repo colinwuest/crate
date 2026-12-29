@@ -6,7 +6,7 @@
 //! "acre_comm_pipe" in a copy of the DLL).
 #![cfg(windows)]
 
-use acre_client::codec::{Encoder, PACKET};
+use acre_client::codec::{self, Decoder, Encoder, PACKET};
 use acre_client::config::Config;
 use acre_client::country::Shown;
 use acre_client::microphone::Microphone;
@@ -657,6 +657,76 @@ fn everyone_is_equally_loud() {
     let spread = |x: &[f64; 3]| x.iter().cloned().fold(f64::MIN, f64::max) - x.iter().cloned().fold(f64::MAX, f64::min);
     assert!(spread(&plain) > 20.0);
     assert!(spread(&level) < 3.0);
+}
+
+/// Bob talks, and Alice's microphone picks up her speakers. How loud is he in what comes
+/// back to him, after a few seconds?
+fn echo(remove: bool) -> f64 {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = serve(&runtime, ([127, 0, 0, 1], 0).into(), &Identity::generate().unwrap()).unwrap();
+    let names = pipe::Names {
+        from_us: format!(r"\\.\pipe\acre_echo_{}_{remove}_from", std::process::id()),
+        to_us: format!(r"\\.\pipe\acre_echo_{}_{remove}_to", std::process::id()),
+        logs: None,
+    };
+    let mut alice = Player::new("Alice", server.address, &names);
+    alice.state.lock().config.echo_cancellation = remove;
+    alice.hold_talk_key(true);
+    let from = runtime.block_on(async { endpoint_at(Ipv4Addr::LOCALHOST) }).unwrap();
+    let bob = runtime.block_on(Dummy::join(&from, server.address, "Bob", "sesame")).unwrap();
+    let mut ear = Decoder::new().unwrap();
+    let (mut encoder, mut noise) = (Encoder::new().unwrap(), 1u32);
+    // It takes 40 ms from the speakers to the microphone.
+    let mut air = std::collections::VecDeque::from(vec![0f32; FRAME * 4]);
+    let (start, mut returned) = (Instant::now(), 0f64);
+    for n in 0..500u32 {
+        // Hiss that swells and fades, as speech does.
+        let swell = (n as f32 * 0.1).sin().max(0.0) * 9000.0;
+        let hiss: [i16; PACKET] = std::array::from_fn(|_| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (((noise >> 16) as f32 / 32_768.0 - 1.0) * swell) as i16
+        });
+        let voice = Voice { sequence: n as u16, last: false, opus: encoder.encode(&hiss).into() };
+        bob.connection.send_datagram(voice.to_server()).unwrap();
+        let mut out = [0i16; FRAME * 2];
+        alice.state.lock().render(&mut out, 2);
+        air.extend(out.chunks(2).map(|f| f[0] as f32 / 32_768.0 * 0.4));
+        alice.microphone.push(&air.drain(..FRAME).collect::<Vec<_>>());
+        let next = start + Duration::from_millis(10) * (n + 1);
+        while let Ok(back) =
+            runtime.block_on(async { tokio::time::timeout_at(next.into(), bob.connection.read_datagram()).await })
+        {
+            let opus = Voice::from_server(back.unwrap()).unwrap().1.opus;
+            assert_eq!(codec::length(&opus), PACKET);
+            let heard = ear.decode(Some(&opus), false, PACKET);
+            if n >= 300 {
+                returned += heard.iter().map(|s| (*s as f64).powi(2)).sum::<f64>();
+            }
+        }
+    }
+    // A server from before gets what it has room for.
+    alice.state.lock().voice_packet = codec::LONG_PACKET;
+    (0..10).for_each(|_| alice.hum());
+    let long = async {
+        while let Ok(back) = bob.connection.read_datagram().await {
+            if codec::length(&Voice::from_server(back).unwrap().1.opus) == codec::LONG_PACKET {
+                return;
+            }
+        }
+    };
+    runtime.block_on(async { tokio::time::timeout(Duration::from_secs(3), long).await }).unwrap();
+    (returned / (200 * FRAME) as f64).sqrt()
+}
+
+#[test]
+fn an_echo_goes_no_further() {
+    let (with, without) = std::thread::scope(|scope| {
+        let removed = scope.spawn(|| echo(true));
+        (echo(false), removed.join().unwrap())
+    });
+    println!("echo: {with:.0}, removed: {without:.0}");
+    assert!(with > 300.0, "{with}");
+    assert!(without < with / 10.0, "{with} {without}");
 }
 
 /// Alice in a mission of 120, with 20 of them on the radio at the same time.

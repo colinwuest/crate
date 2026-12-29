@@ -28,7 +28,7 @@ written in Rust. The Arma mod stays exactly as it is.
   game is running; there is nothing to select.
 - **Moves you to the mission's channel** when Arma connects, and back afterwards.
 - **Even volume.** Everyone's microphone is brought to the same loudness, and background
-  noise is removed.
+  noise is removed; so is echo, for those with speakers instead of a headset.
 - **Shows how the connection is doing:** ping and packet loss, and signal bars next to
   every name.
 - **Reconnects by itself** and returns you to your channel.

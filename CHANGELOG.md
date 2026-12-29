@@ -1,5 +1,14 @@
 # Changes
 
+## Unreleased
+
+- Voices arrive 10 ms sooner: they travel in packets of 10 ms instead of 20. A voice takes
+  about 105 kbit/s now instead of 85, so have a look at the
+  [server guide](docs/server.md#bandwidth) if yours is short of upload. 0.2 still works with
+  this version, but listeners with 0.2 can hear short gaps on a bad line.
+- Settings, *Remove echo*: for those who use speakers instead of a headset. It is off at first,
+  as it delays the voice by 10 ms.
+
 ## 0.2.1
 
 - ACRE2 2.15.0.1066. Messages and sound are the same as with 2.14, which still works: CRATE

@@ -36,7 +36,7 @@ def main():
             if any(kind["kind"] is None for kind in dependency["dep_kinds"]):
                 queue.append(dependency["pkg"])
 
-    texts, missing = {}, []
+    texts, missing, families = {}, [], {}
     lines = ["CRATE contains the following libraries. Their licence texts are below.", ""]
     for package in sorted((packages[w] for w in wanted - ours), key=lambda p: (p["name"], p["version"])):
         label = f"{package['name']} {package['version']}"
@@ -49,10 +49,17 @@ def main():
             if f.is_file()
         ]
         if not files:
-            missing.append(label)
+            missing.append((label, (package["repository"], package["license"])))
         for file in set(files):
             text = file.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()
             texts.setdefault(text, set()).add(label)
+            families.setdefault((package["repository"], package["license"]), set()).add(text)
+
+    # Some forget it in one of several libraries they publish together.
+    for label, family in missing:
+        for text in families.get(family, ()):
+            texts[text].add(label)
+    missing = [label for label, family in missing if family not in families]
 
     if missing:
         lines += [

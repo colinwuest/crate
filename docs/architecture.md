@@ -36,22 +36,26 @@ The internal names begin with `acre-` because the program had a different name a
 ## From one microphone to another ear
 
 1. **Capture.** The device's sound is converted to 48 kHz mono.
-2. **Cleaning.** Background noise is removed
+2. **Removing echo**, if switched on. What the speakers play is taken out of the microphone's
+   sound with [sonora](https://github.com/dignifiedquire/sonora), a Rust port of WebRTC's echo
+   canceller. It learns the way from speakers to microphone by itself, and delays the voice by
+   10 ms.
+3. **Cleaning.** Background noise is removed
    ([nnnoiseless](https://github.com/jneem/nnnoiseless), a Rust port of RNNoise). The same
    step estimates whether someone is speaking, for voice activation.
-3. **Levelling.** Speech is brought to -18 dB. It adapts only during speech and slowly, so
+4. **Levelling.** Speech is brought to -18 dB. It adapts only during speech and slowly, so
    a raised voice still sounds raised. This happens before sending, so that ACRE2's
    distances and radio effects work on voices of equal loudness.
-4. **Encoding.** [Opus](https://opus-codec.org) in its full-band mode, 64 kbit/s unless the
-   server says otherwise, in packets of 20 ms.
-5. **Network.** Unreliable QUIC datagrams through the server.
-6. **Jitter buffer.** Collects 60 ms before playing, puts packets in order, and conceals
+5. **Encoding.** [Opus](https://opus-codec.org) in its full-band mode, 64 kbit/s unless the
+   server says otherwise, in packets of 10 ms.
+6. **Network.** Unreliable QUIC datagrams through the server.
+7. **Jitter buffer.** Collects 50 ms before playing, puts packets in order, and conceals
    gaps.
-7. **Effects.** Radio distortion, static, loudspeaker sound or the scrambling of foreign
+8. **Effects.** Radio distortion, static, loudspeaker sound or the scrambling of foreign
    languages, according to what the game says about that speaker.
-8. **Position.** Distance and direction are computed with X3DAudio, the Windows library
+9. **Position.** Distance and direction are computed with X3DAudio, the Windows library
    the original uses as well, in 10 ms blocks.
-9. **Playback** on the chosen device. Changed or unplugged devices are reopened.
+10. **Playback** on the chosen device. Changed or unplugged devices are reopened.
 
 Outside a mission, everyone in a channel simply hears each other.
 

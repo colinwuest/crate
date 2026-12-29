@@ -39,7 +39,7 @@ impl Robot {
         let mut app = App::new(program, state.clone(), network, update.clone());
         app.pressed = || None;
         let window = Harness::builder()
-            .with_size([420.0, 1100.0])
+            .with_size([420.0, 1160.0])
             .with_step_dt(0.02)
             .build_ui_state(|ui, app: &mut App| app.show(ui), app);
         let mut robot = Self { window, state, update };
@@ -241,7 +241,7 @@ fn an_evening() {
 
     // Bob says something.
     let mut encoder = Encoder::new().unwrap();
-    for sequence in 0..5 {
+    for sequence in 0..8 {
         let voice = Voice { sequence, last: false, opus: encoder.encode(&[500; PACKET]).into() };
         others[0].connection.send_datagram(voice.to_server()).unwrap();
     }
@@ -321,6 +321,9 @@ fn every_setting() {
         ann.click(label);
         assert!(!value(&ann.config()), "{label}");
     }
+    assert!(!ann.config().echo_cancellation);
+    ann.click("Remove echo");
+    assert!(ann.config().echo_cancellation);
     // Speakers, microphone.
     let sliders: Vec<_> =
         ann.window.get_all_by_role(egui::accesskit::Role::Slider).map(|s| s.rect().left_center()).collect();
