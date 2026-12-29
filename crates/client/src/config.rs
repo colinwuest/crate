@@ -57,6 +57,9 @@ pub struct Config {
     /// Whose flag others see next to our name.
     pub country: Shown,
 
+    /// Show the chat beside the channels in a wide window.
+    pub chat_beside: bool,
+
     /// Where the window was when it was last closed.
     #[cfg(windows)]
     pub window: Option<Place>,
@@ -93,6 +96,7 @@ impl Default for Config {
             follow_game: true,
             automatic_updates: true,
             country: Shown::default(),
+            chat_beside: true,
             #[cfg(windows)]
             window: None,
             people: BTreeMap::new(),

@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Text chat.** Each channel has one, and *Message* in the menu of a name writes to that person
-  alone. A button next to the ones for muting opens it; in a wide window it is always there,
-  beside the channels.
+  alone. A button next to the ones for muting opens it; in a wide window it is
+  beside the channels, until you hide it with the arrows above it.
   - The server remembers the last 50 messages of each channel until it is restarted, for those
     who come later. It writes none of them to a file.
   - `chat = false` in `server.toml` turns it off. Clients and servers from before still work

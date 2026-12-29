@@ -108,6 +108,7 @@ enum Setting {
     FollowGame(bool),
     AutomaticUpdates(bool),
     Country(Shown),
+    ChatBeside(bool),
 }
 
 /// Everything there is to see.
@@ -127,6 +128,8 @@ struct View {
     speaking: Speaking,
     me: Me,
     chat: Option<Chat>,
+    /// Whether it is there next to the channels, if there is room.
+    chat_beside: bool,
     /// Goes up when somebody wants something.
     calls: u64,
     game: Game,
@@ -488,6 +491,7 @@ impl Stage for App {
                     (_, None) => "Push to talk".into(),
                 },
             },
+            chat_beside: c.chat_beside,
             chat: online.filter(|o| o.chat).map(|o| chat(&s, o, self.talk.as_deref())),
             calls: s.chat.calls,
             game: Game {
@@ -591,6 +595,7 @@ fn set(c: &mut Config, setting: Setting) {
         Setting::FollowGame(v) => c.follow_game = v,
         Setting::AutomaticUpdates(v) => c.automatic_updates = v,
         Setting::Country(v) => c.country = v,
+        Setting::ChatBeside(v) => c.chat_beside = v,
     }
 }
 

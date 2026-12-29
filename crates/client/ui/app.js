@@ -283,11 +283,18 @@ function settings(s) {
 
 // ---- Chat
 
-function writeTo(name) {
-  act({ open_chat: name });
-  chatting = true;
+/** Beside the channels it stays as it was the last time; instead of them it is only for now. */
+const chatShown = () => Boolean(view.chat) && !view.settings && (wide() ? view.chat_beside : chatting);
+function showChat(show) {
+  if (wide()) set("chat_beside", show);
+  else chatting = show;
   if (view.settings) openSettings(false);
   draw();
+}
+
+function writeTo(name) {
+  act({ open_chat: name });
+  showChat(true);
 }
 
 const clock = (at) => {
@@ -319,12 +326,12 @@ function chat({ talks, lines }) {
     drafts.delete(to);
   };
   return h("div", { key: "chat", class: "pane" },
-    tabs("Conversations", talks.map((t) => ({
+    h("div", { key: "head", class: "head" }, tabs("Conversations", talks.map((t) => ({
       key: `with ${t.who}`, label: t.name, open: t.open, count: t.unread, gone: !t.here,
       icon: t.who ? icon("person") : t.symbol ? h("span", { class: "emoji", "aria-hidden": "true" }, t.symbol) : icon("people"),
       onclick: () => act({ open_chat: t.who }),
       onclose: t.who && (() => { drafts.delete(t.who); act({ close_chat: t.who }); }),
-    }))),
+    }))), iconButton("fold", "Hide chat", () => showChat(false))),
     // From below, so that the newest stays in sight.
     h("div", { key: `lines ${to}`, class: "scroll lines", role: "log", "aria-label": `Messages: ${open.name}`, tabindex: 0 }, h("div", {}, lines.map(message))),
     h("form", { key: `form ${to}`, class: "bar write", onsubmit: (e) => { e.preventDefault(); send(e.target.text); } },
@@ -365,7 +372,7 @@ function controls() {
       symbol("game", game.connected ? ["Arma 3 connected", game.version].filter(Boolean).join(", ") : "Waiting for Arma 3", game.connected ? "game good" : "game"),
       small("microphone", mic ? "Mic is off" : "Mute mic", mic, () => act({ mute: { microphone: !mic, sound } })),
       small("sound", sound ? "Sound is off" : "Mute sound", sound, () => act({ mute: { microphone: mic, sound: !sound } })),
-      view.chat && !wide() && small("speech", "Chat", false, () => { chatting = view.settings ? true : !chatting; if (view.settings) openSettings(false); draw(); }, chatting && !view.settings, unread),
+      view.chat && !(wide() && chatShown()) && small("speech", "Chat", false, () => showChat(!chatShown()), chatShown(), unread),
       small("settings", "Settings", false, () => openSettings(!view.settings), view.settings)));
 }
 
@@ -436,7 +443,7 @@ const wide = () => innerWidth >= WIDE;
 function draw() {
   isOld(view.actions < sent);
   if (view.setup) return fill(document.body, [installer(view.setup)]);
-  const chats = view.chat && !view.settings && (wide() || chatting);
+  const chats = chatShown();
   const pane = view.settings ? settings(view.settings) : chats && chat(view.chat);
   const both = Boolean(pane && view.statistics && wide());
   document.body.classList.toggle("both", both);

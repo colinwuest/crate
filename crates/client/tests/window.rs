@@ -1295,11 +1295,23 @@ fn people_write_to_each_other() {
     ann.sees("Message to Lobby");
 
     ann.page.ask("dispatchEvent(new Event('focus'))");
+    ann.click("Hide chat");
+    ann.misses("Message to Lobby");
+    assert!(ann.config().chat_beside, "that is about wide windows");
 
     // With more room there is no need to choose.
     ann.page.resize(900, 700);
     ann.misses("Chat (");
     soon("both", || (count(".both .channels") == 1 && count(".both .lines") == 1).then_some(()));
+    // But one can, and it stays like that.
+    ann.click("Hide chat");
+    ann.until("a hidden chat", |c| !c.chat_beside);
+    ann.misses("Message to Lobby");
+    write(&mut bob, None, "Anybody there?");
+    ann.click("Chat (1 new)");
+    ann.until("the chat", |c| c.chat_beside);
+    ann.sees("Anybody there?");
+    ann.click("Hide chat");
     ann.click("Settings");
     soon("settings beside the channels", || {
         (count(".both .channels") == 1 && count(".both .settings") == 1).then_some(())

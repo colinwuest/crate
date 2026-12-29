@@ -51,7 +51,7 @@ To remove CRATE, use *Installed apps* in Windows' settings. Your own settings ar
 - **People:** the line turns green while someone talks. Right-click a name to change how
   loud that person is for you.
 - **Chat:** the speech bubble at the bottom opens it, with a number if there is something new. In a
-  window made wide enough it is always there, beside the channels. The first tab is the channel
+  window made wide enough it is beside the channels. The arrows at its top right hide it. The first tab is the channel
   you are in. To write to one person, double-click the name, or right-click it and choose
   *Message*. Enter sends, Shift+Enter starts a new line. Some servers have no chat.
 - **Icons:** a gamepad for people in the game, a crossed-out microphone or speaker for those
