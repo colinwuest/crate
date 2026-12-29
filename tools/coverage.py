@@ -31,6 +31,11 @@ for line in pathlib.Path(arguments[0]).read_text(encoding="utf-8").splitlines():
 PAGE = pathlib.Path(__file__).resolve().parent.parent / "crates/client/ui"
 
 
+def as_browsers_count(path):
+    """What is beyond the first 65536 characters, such as emoji, counts as two for them."""
+    return re.sub("[\U00010000-\U0010ffff]", "__", path.read_text(encoding="utf-8"))
+
+
 def page(folder):
     """Counts of the lines of the page's programs. A line counts if all of it has run."""
     ran = {}
@@ -39,7 +44,7 @@ def page(folder):
             path = PAGE / script["url"].rpartition("/")[2]
             if "tauri.localhost/" not in script["url"] or not path.is_file() or path.suffix != ".js":
                 continue
-            now = bytearray(len(path.read_text(encoding="utf-8")))
+            now = bytearray(len(as_browsers_count(path)))
             # Inner ranges come after those around them.
             for function in script["functions"]:
                 for r in function["ranges"]:
@@ -49,7 +54,7 @@ def page(folder):
             ran[path] = bytearray(a | b for a, b in zip(before, now))
     for path, marks in ran.items():
         start = 0
-        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        for number, line in enumerate(as_browsers_count(path).split("\n"), 1):
             text = line.strip()
             if text and not text.startswith(("//", "/*", "*")) and text.strip("(){}[];, "):
                 here = marks[start : start + len(line)]
