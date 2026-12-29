@@ -1,12 +1,14 @@
 """Reports how much of CRATE's code its tests run, and fails below a minimum.
 
-usage: coverage.py <lcov file> [minimum percent] [--missing]
+usage: coverage.py <lcov file> [minimum percent] [--page=<folder>] [--missing]
 
 Counts lines of the programs only: not the tests themselves, which would flatter the
-figure, nor tools for development.
+figure, nor tools for development. The folder has what the tests ran of the window's page,
+see crates/client/tests/page.
 """
 
 import collections
+import json
 import os
 import pathlib
 import re
@@ -25,6 +27,39 @@ for line in pathlib.Path(arguments[0]).read_text(encoding="utf-8").splitlines():
     elif kind == "DA":
         number, count = (int(n) for n in rest.split(",")[:2])
         hits[path][number] = max(hits[path].get(number, 0), count)
+
+PAGE = pathlib.Path(__file__).resolve().parent.parent / "crates/client/ui"
+
+
+def page(folder):
+    """Counts of the lines of the page's programs. A line counts if all of it has run."""
+    ran = {}
+    for file in folder.glob("*.json"):
+        for script in json.loads(file.read_text(encoding="utf-8"))["result"]:
+            path = PAGE / script["url"].rpartition("/")[2]
+            if "tauri.localhost/" not in script["url"] or not path.is_file() or path.suffix != ".js":
+                continue
+            now = bytearray(len(path.read_text(encoding="utf-8")))
+            # Inner ranges come after those around them.
+            for function in script["functions"]:
+                for r in function["ranges"]:
+                    size = min(r["endOffset"], len(now)) - r["startOffset"]
+                    now[r["startOffset"] : r["startOffset"] + size] = bytes([r["count"] > 0]) * size
+            before = ran.setdefault(path, bytearray(len(now)))
+            ran[path] = bytearray(a | b for a, b in zip(before, now))
+    for path, marks in ran.items():
+        start = 0
+        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+            text = line.strip()
+            if text and not text.startswith(("//", "/*", "*")) and text.strip("(){}[];, "):
+                here = marks[start : start + len(line)]
+                hits[path][number] = int(all(m or not c.strip(" });]") for m, c in zip(here, line)))
+            start += len(line) + 1
+
+
+for argument in sys.argv[1:]:
+    if argument.startswith("--page="):
+        page(pathlib.Path(argument[7:]))
 
 everything = covered = 0
 for path, lines in sorted(hits.items()):

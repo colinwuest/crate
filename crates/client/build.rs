@@ -1,9 +1,8 @@
-//! Gives the program its icon and version, and the licences of what it contains.
+//! Gives the program its icon and version, its window, and the licences of what it contains.
 
 use std::path::PathBuf;
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-env-changed=CRATE_THIRD_PARTY");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("third-party.txt");
     if let Some(file) = std::env::var_os("CRATE_THIRD_PARTY") {
@@ -17,12 +16,10 @@ fn main() {
         // Look for system libraries only in the system's folder. The installer runs from
         // wherever it was downloaded to, where anything might lie next to it.
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
-        let mut resource = winresource::WindowsResource::new();
-        resource
-            .set_icon("assets/icon.ico")
-            .set("ProductName", "CRATE")
-            .set("FileDescription", "CRATE")
-            .set("LegalCopyright", "GNU GPL v3");
-        resource.compile().expect("embedding the icon needs the Windows SDK");
     }
+    // Without the usual manifest, which asks for things only used by Tauri's own dialogs.
+    let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
+    let commands = tauri_build::AppManifest::new().commands(&["look", "act", "countries"]);
+    let attributes = tauri_build::Attributes::new().windows_attributes(windows).app_manifest(commands);
+    tauri_build::try_build(attributes).expect("embedding the icon needs the Windows SDK");
 }

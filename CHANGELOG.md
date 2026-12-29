@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A new window, made with [Tauri](https://v2.tauri.app). Everything is where it was, in a calmer look.
+  - Lists of flags show the flags.
+  - Choosing a key with the keyboard no longer takes the Enter that opened the choice.
+  - It needs Microsoft's WebView2, which is part of Windows 11 and comes to Windows 10 with its
+    updates. Should it be missing, CRATE says so and offers the page to download it from.
 - At the bottom of the window, *Arma 3 connected* is in the middle and ACRE2's version on the
   right.
 

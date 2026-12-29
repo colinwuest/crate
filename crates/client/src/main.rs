@@ -3,15 +3,14 @@
 use acre_client::config::Config;
 use acre_client::net::Network;
 use acre_client::state::State;
-use acre_client::window::App;
-use acre_client::{audio, console, install, keys, pipe, setup, update};
+use acre_client::window::{self, App};
+use acre_client::{audio, console, gui, install, keys, pipe, setup, update};
 use acre_update::Source;
-use eframe::egui;
 use std::process::ExitCode;
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
 
-fn main() -> eframe::Result<ExitCode> {
+fn main() -> tauri::Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let given = |name: &str| args.iter().any(|a| a == name);
     let program = std::env::current_exe().unwrap_or_default();
@@ -20,6 +19,10 @@ fn main() -> eframe::Result<ExitCode> {
     }
     if given("--test-voice") {
         return Ok(console::main());
+    }
+    if !given("--quiet") && !gui::possible() {
+        install::missing_webview();
+        return Ok(ExitCode::FAILURE);
     }
     if install::is_setup(&program) {
         return setup::install(program, given("--quiet"));
@@ -55,14 +58,7 @@ fn main() -> eframe::Result<ExitCode> {
     if connect {
         network.connect();
     }
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_icon(setup::icon())
-            .with_inner_size([420.0, 620.0])
-            .with_min_inner_size([340.0, 420.0]),
-        ..Default::default()
-    };
     let update = update::start(state.clone(), program.clone(), releases);
     let app = App::new(program, state, network, update);
-    eframe::run_native("CRATE", options, Box::new(|_| Ok(Box::new(app)))).map(|()| ExitCode::SUCCESS)
+    gui::show(Box::new(app), window::options(), |_| {}).map(|()| ExitCode::SUCCESS)
 }

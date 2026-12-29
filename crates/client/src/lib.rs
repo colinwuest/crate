@@ -9,6 +9,8 @@ pub mod console;
 pub mod country;
 pub mod echo;
 #[cfg(windows)]
+pub mod gui;
+#[cfg(windows)]
 pub mod install;
 pub mod jitter;
 pub mod keys;
@@ -25,8 +27,6 @@ pub mod setup;
 pub mod state;
 pub mod stats;
 pub mod test_voice;
-#[cfg(windows)]
-pub mod theme;
 #[cfg(windows)]
 pub mod update;
 #[cfg(windows)]

@@ -26,6 +26,8 @@ pub struct Places {
     pub folder: PathBuf,
     pub start_menu: PathBuf,
     pub desktop: PathBuf,
+    /// What WebView2 keeps for the windows.
+    pub window: PathBuf,
     /// Under HKEY_CURRENT_USER; what Windows' list of installed apps shows.
     pub registry: String,
 }
@@ -39,6 +41,7 @@ impl Places {
             return Ok(Self {
                 folder: root.join("CRATE"),
                 start_menu: root.clone(),
+                window: root.join("window"),
                 desktop: root,
                 registry: r"Software\crate-try-out".into(),
             });
@@ -53,6 +56,7 @@ impl Places {
             folder: known(&FOLDERID_LocalAppData)?.join("Programs").join("CRATE"),
             start_menu: known(&FOLDERID_Programs)?,
             desktop: known(&FOLDERID_Desktop)?,
+            window: crate::gui::folder(),
             registry: r"Software\Microsoft\Windows\CurrentVersion\Uninstall\CRATE".into(),
         })
     }
@@ -140,6 +144,11 @@ pub fn uninstall(places: &Places) -> Result<()> {
         let _ = std::fs::remove_file(path);
     }
     let _ = CURRENT_USER.remove_tree(&places.registry);
+    // Its processes end a little after ours.
+    let end = Instant::now() + Duration::from_secs(5);
+    while places.window.exists() && std::fs::remove_dir_all(&places.window).is_err() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
     // This may be the very program running, which cannot be deleted, but moved.
     if program.exists() && std::fs::remove_file(&program).is_err() {
         let away = std::env::temp_dir().join(format!("{OLD}-{}.exe", std::process::id()));
@@ -268,6 +277,15 @@ pub fn tell(text: &str) {
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("CRATE"), MB_OK | MB_ICONINFORMATION) };
 }
 
+/// Nearly every Windows has it. Without it there is no window to say so in.
+pub fn missing_webview() {
+    const PAGE: &str = "https://developer.microsoft.com/microsoft-edge/webview2/consumer/";
+    if ask("CRATE needs WebView2 from Microsoft, which this PC does not have.\n\nOpen the page to download it from?") {
+        let nothing = PCWSTR::null();
+        unsafe { ShellExecuteW(None, nothing, &HSTRING::from(PAGE), nothing, nothing, SW_SHOWNORMAL) };
+    }
+}
+
 pub fn start(program: &Path, arguments: &[&str]) -> Result<()> {
     ensure!(program.exists(), "{} is missing", program.display());
     std::process::Command::new(program).args(arguments).spawn().context("starting CRATE")?;
@@ -308,7 +326,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("crate-install-{}", std::process::id()));
         let registry = format!(r"Software\crate-test-{}", std::process::id());
         let [desktop, start_menu] = ["desktop", "menu"].map(|n| root.join(n));
-        let places = Places { folder: root.join("CRATE"), start_menu, desktop, registry };
+        let window = root.join("window");
+        std::fs::create_dir_all(&window).unwrap();
+        let places = Places { folder: root.join("CRATE"), start_menu, desktop, window, registry };
         std::fs::create_dir_all(&places.desktop).unwrap();
         std::fs::create_dir_all(&places.start_menu).unwrap();
         // Any program will do; this one ends at once.

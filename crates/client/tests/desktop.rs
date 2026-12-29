@@ -66,6 +66,7 @@ fn questions_and_the_clipboard() {
         folder: root.join("CRATE"),
         start_menu: root.clone(),
         desktop: root.clone(),
+        window: root.join("window"),
         registry: format!(r"Software\crate-desktop-{}", std::process::id()),
     };
     std::fs::create_dir_all(places().folder).unwrap();

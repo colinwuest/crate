@@ -48,20 +48,25 @@ The end-to-end tests run in real time and take about 20 seconds. Two of them can
   cargo test -p acre-client --test end_to_end a_session
   ```
 
-The tests of the window click through it as a person would, without showing it. Two tests
+The tests of the window use the real page in a real window far outside of the screen. They find
+things by the names that screen readers read out, and click and type like a person, with the
+[protocol of the browser's developer tools](https://chromedevtools.github.io/devtools-protocol/). Two tests
 install, start, update and remove the real program in a temporary folder, and show its window
 for a few seconds. Questions and the clipboard are tested on a desktop that nobody sees.
 
 ### How much of the code is tested
 
     cargo install cargo-llvm-cov
+    $env:CRATE_PAGE_COVERAGE = "$PWD\target\page"
     cargo llvm-cov --workspace --exclude acre-oracle --lcov --output-path lcov.info
-    python tools/coverage.py lcov.info 100 --missing
+    python tools/coverage.py lcov.info 99 --page=target/page --missing
+
+The variable is for the JavaScript of the window: its tests write there what they ran of it.
 
 This counts lines of the program only: the tests themselves, the imitation client, the
 examples and `acre-oracle` are left out, as they would only make the figure look better.
-It is 100 % on a PC with Windows, a sound card and graphics. The build on GitHub lacks the
-last two, so it asks for 99 %. The few lines that are only for Linux are not in the figure;
+What is missing on a PC with a sound card is what only runs while the window closes, or without
+WebView2. The build on GitHub has no sound card; 99 % are needed there. The few lines that are only for Linux are not in the figure;
 the same tests run there, too.
 
 ### Looking at the window
@@ -75,8 +80,8 @@ With a file name at the end it saves a picture. `tools/pictures.ps1` takes all t
 
 ### The logo
 
-It is drawn in `crates/client/assets/logo.svg`, and simpler for small sizes in
-`logo-small.svg`. `tools/icon.py` makes the icon from both.
+It is drawn in `crates/client/ui/logo.svg`, and simpler for small sizes in
+`assets/logo-small.svg`. `tools/icon.py` makes the icon from both.
 
 ### Many players
 

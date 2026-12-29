@@ -33,6 +33,19 @@ difference.
 
 The internal names begin with `acre-` because the program had a different name at first.
 
+## The window
+
+It is a page, shown by [Tauri](https://v2.tauri.app) with the WebView2 of Windows. The page is
+in `crates/client/ui`, inside the program and as it is: nothing has to be built for it.
+
+- `src/window.rs` decides what there is to see, down to the texts, and what a click does.
+- `src/gui.rs` is between the two. The page can ask for three things only: `look`, which answers
+  as soon as something has changed, `act`, and the list of `countries`.
+- `ui/app.js` draws what it gets, and `ui/draw.js` changes only what is different from before.
+
+The page loads nothing from anywhere else and cannot go anywhere else. Names, reasons and
+whatever else comes from other people are only ever put in as text.
+
 ## From one microphone to another ear
 
 1. **Capture.** The device's sound is converted to 48 kHz mono.

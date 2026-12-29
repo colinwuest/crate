@@ -1,14 +1,11 @@
 //! Countries and their flags. The pictures are from flag-icons (MIT licence, see
-//! assets/flags-LICENSE.txt), drawn into one sheet in the order of countries.txt.
+//! assets/flags-LICENSE.txt), drawn into one sheet, ui/flags.png, in the order of countries.txt.
 
 use acre_proto::Country;
 use serde::{Deserialize, Serialize};
 
-pub const SHEET: &[u8] = include_bytes!("../assets/flags.png");
-/// Flags in a row of the sheet.
+/// Flags in a row of the sheet; ui/style.css counts on it.
 pub const COLUMNS: usize = 16;
-/// Size of one flag in the sheet.
-pub const FLAG: [usize; 2] = [40, 30];
 const LIST: &str = include_str!("../assets/countries.txt");
 
 /// What to show others.
@@ -61,26 +58,26 @@ fn ask_windows() -> Option<Country> {
     None
 }
 
-/// Size and pixels of all flags.
-pub fn sheet() -> Option<([usize; 2], Vec<u8>)> {
-    picture(SHEET)
-}
-
-/// Size and pixels of a PNG file in RGBA.
-pub fn picture(png: &[u8]) -> Option<([usize; 2], Vec<u8>)> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
-    let mut pixels = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut pixels).ok()?;
-    (info.color_type == png::ColorType::Rgba).then_some(([info.width as usize, info.height as usize], pixels))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Size of one flag in the sheet.
+    const FLAG: [usize; 2] = [40, 30];
+
+    /// Size and pixels of all flags.
+    fn sheet() -> ([usize; 2], Vec<u8>) {
+        let png = std::io::Cursor::new(include_bytes!("../ui/flags.png"));
+        let mut reader = png::Decoder::new(png).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        ([info.width as usize, info.height as usize], pixels)
+    }
+
     #[test]
     fn every_country_has_a_picture() {
-        let (size, pixels) = sheet().unwrap();
+        let (size, pixels) = sheet();
         assert_eq!(size, [COLUMNS * FLAG[0], all().count().div_ceil(COLUMNS) * FLAG[1]]);
         for (code, name) in all() {
             let (i, found) = find(Country::new(code).unwrap()).unwrap();

@@ -43,15 +43,16 @@ jobs:
       - run: cargo install cargo-llvm-cov --locked
       - name: Tests, and how much of the code they run
         id: tests
-        # Less than at home: there is no sound card, and no graphics for the real window.
+        # Less than at home: there is no sound card.
         # One at a time, as some measure times, and this computer is slow.
         env:
           RUST_TEST_THREADS: 1
+          CRATE_PAGE_COVERAGE: ${{ runner.temp }}/page
         run: |
           $log = "$env:RUNNER_TEMP/tests.log"
           cargo llvm-cov --no-fail-fast --locked --workspace --exclude acre-oracle --lcov --output-path "$env:RUNNER_TEMP/lcov.info" 2>&1 | Tee-Object $log
           if ($LASTEXITCODE) { python tools/failures.py $log; exit 1 }
-          python tools/coverage.py "$env:RUNNER_TEMP/lcov.info" 99
+          python tools/coverage.py "$env:RUNNER_TEMP/lcov.info" 99 "--page=$env:CRATE_PAGE_COVERAGE"
       - name: Licences of libraries
         run: |
           python tools/third-party.py x86_64-pc-windows-msvc "$env:RUNNER_TEMP/THIRD-PARTY.txt"

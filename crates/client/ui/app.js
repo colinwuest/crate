@@ -1,0 +1,385 @@
+// Draws what the program says there is to see, and tells it what is clicked.
+import { fill, h } from "./draw.js";
+import { icon } from "./icons.js";
+
+const invoke = window.__TAURI_INTERNALS__.invoke;
+/** One after the other, or the last of two letters typed might be overtaken by the first. */
+const act = (action) => {
+  sent += 1;
+  acting = acting.then(() => invoke("act", { action })).catch(reportError);
+};
+const set = (name, value) => act({ set: { [name]: value } });
+const percent = (share) => `${Math.round(share * 100)}%`;
+/** Below the last of these lines nothing is cut off. */
+const within = (value, most) => Math.max(8, Math.min(value, most));
+
+let acting = Promise.resolve();
+/** How many actions the program will have seen after these. */
+let sent = 0;
+
+/** What the program last said, and what only matters in here. */
+let view = null;
+let countries = [];
+let dialog = null; // { kind: "password" | "kick" | "ban", id, name }
+let menu = null; // { id, name, x, y }
+let tip = null; // { text, x, y }
+
+// ---- Small parts
+
+const button = (label, onclick, props) => h("button", { type: "button", onclick, ...props }, label);
+/** Says what it means when pointed at, and to screen readers. */
+const iconButton = (name, label, onclick, props) =>
+  h("button", { type: "button", class: "small", "aria-label": label, "data-tip": label, onclick, ...props }, icon(name));
+const symbol = (name, label, kind, crossed) =>
+  h("span", { class: `symbol ${kind}`, role: "img", "aria-label": label, "data-tip": label }, icon(name, crossed));
+
+const flag = ([place, name]) =>
+  h("span", { class: "flag", role: "img", "aria-label": name, "data-tip": name, style: { "--column": place % 16, "--row": Math.floor(place / 16) } });
+
+function slider(label, value, most, change, props) {
+  const share = (v) => ({ "--share": Math.min(1, v / most) });
+  return h(
+    "span",
+    { class: "slider" },
+    h("input", {
+      type: "range", min: 0, max: most, step: 0.01, "aria-label": label, value: String(value), style: share(value),
+      oninput: (e) => change(Number(e.target.value)),
+      ...props,
+    }),
+    h("input", {
+      type: "text", class: "number", "aria-label": `${label} in percent`, value: percent(value),
+      onfocus: (e) => e.target.select(),
+      onchange: (e) => {
+        const typed = parseFloat(e.target.value);
+        if (Number.isNaN(typed)) e.target.value = percent(value);
+        else change(Math.min(most, Math.max(0, typed / 100)));
+      },
+      onkeydown: (e) => e.key === "Enter" && e.target.blur(),
+    }),
+  );
+}
+
+const toggle = (label, on, name, explanation) =>
+  h("label", { class: "row toggle", "data-tip": explanation }, h("span", {}, label),
+    h("input", { type: "checkbox", role: "switch", checked: on, onchange: (e) => set(name, e.target.checked) }));
+
+const row = (label, ...value) => h("div", { class: "row" }, h("span", { class: "label" }, label), h("span", { class: "value" }, value));
+const section = (title, ...inside) => h("section", { key: title }, h("h2", {}, title), h("div", { class: "card" }, inside));
+
+// ---- Above everything else
+
+const statistics = (s) =>
+  h("header", { class: "statistics" },
+    h("div", { class: "parts", "data-tip": s.meaning },
+      s.parts.map((p) => h("span", { class: p.bad ? "part bad" : "part", role: "img", "aria-label": `${p.name} ${p.value}` }, icon(p.icon), p.value))),
+    iconButton("leave", "Disconnect", () => act("disconnect")));
+
+const news = () => [
+  view.update && h("div", { key: "update", class: "news good" }, h("p", {}, view.update.text),
+    button("Restart now", () => act("restart"), {
+      disabled: !view.update.possible,
+      "data-tip": view.update.possible ? "Otherwise it is installed at the next start" : "Not while Arma is connected",
+    })),
+  view.warning && h("div", { key: "warning", class: "news fair", role: "status" }, h("p", {}, view.warning),
+    iconButton("close", "OK", () => act("close_warning"))),
+  view.problems.map((p) => h("div", { key: p.text, class: "news poor", role: "alert" }, h("p", {}, p.text),
+    p.identity && button("Trust the new identity", () => act("trust_identity")))),
+];
+
+// ---- Before there is a connection
+
+const mark = () => h("div", { class: "mark" }, h("img", { src: "logo.svg", alt: "" }), h("h1", {}, "CRATE"));
+
+function login(l) {
+  const field = (label, name, more) =>
+    h("label", { class: "field" }, h("span", {}, label),
+      h("input", { type: "text", spellcheck: "false", autocomplete: "off", "aria-label": label, value: l[name], oninput: (e) => set(name, e.target.value), ...more }));
+  return h("form", { key: "login", class: "alone", onsubmit: (e) => { e.preventDefault(); act("connect"); } },
+    mark(),
+    h("div", { class: "card padded" },
+      field("Your name", "name"),
+      field("Server", "server", { placeholder: "voice.example.org" }),
+      field("Password", "password", { type: "password" }),
+      toggle("Connect when started", l.connect_on_start, "connect_on_start"),
+      h("button", { type: "submit", class: "primary", disabled: !l.name.trim() || !l.server.trim() }, "Connect")));
+}
+
+const waiting = (w) =>
+  h("div", { key: "waiting", class: "alone" }, mark(), h("p", { role: "status" }, w.text), h("div", { class: "spinner" }),
+    // Its place stays, or the other would jump away when an attempt ends.
+    button("Now", () => act("connect"), { class: w.paused ? "primary" : "primary hidden" }),
+    button("Cancel", () => act("disconnect")));
+
+// ---- Channels and people
+
+function room(c) {
+  const name = c.locked ? `${c.name} (password)` : c.name;
+  const join = () => {
+    if (c.here) return;
+    if (c.locked) dialog = { kind: "password", id: c.id, name: c.name };
+    else act({ join: { channel: c.id, password: "" } });
+    draw();
+  };
+  return h("div", { key: c.id, class: "room", role: "group", "aria-label": name, style: { "--depth": Math.min(c.depth, 6) } },
+    h("div", { class: c.here ? "name here" : "name", ondblclick: join, "aria-current": c.here ? "true" : undefined },
+      c.symbol && h("span", { class: "emoji", "aria-hidden": "true" }, c.symbol),
+      h("span", { class: "text", "data-tip": c.here ? undefined : "Double-click to join" }, c.name),
+      c.locked && symbol("lock", "needs a password", "weak"),
+      h("span", { class: "gap" }),
+      !c.here && iconButton("enter", "Join", join),
+      h("span", { class: "count" }, c.people.length || "")),
+    c.people.map(person));
+}
+
+function person(p) {
+  const muted = p.sound_muted ? symbol("sound", "sound off", "poor", true) : p.microphone_muted && symbol("microphone", "mic off", "poor", true);
+  const open = (e) => {
+    e.preventDefault();
+    const at = e.target.getBoundingClientRect();
+    // From the keyboard there is no place.
+    menu = { id: p.id, name: p.name, x: e.clientX || at.left + 40, y: e.clientY || at.bottom };
+    draw();
+  };
+  return h("div", { key: `person ${p.id}`, class: `person${p.talking ? " talking" : ""}${p.me ? " me" : ""}`, tabindex: p.me ? undefined : 0, oncontextmenu: p.me ? null : open },
+    h("span", { class: "dot" }),
+    p.flag ? flag(p.flag) : h("span", { class: "no flag" }),
+    h("span", { class: "text", "data-tip": p.me ? undefined : view.admin ? "Right-click for more" : "Right-click for volume" }, p.name),
+    h("span", { class: "gap" }),
+    p.admin && symbol("shield", "administrator", "weak"),
+    p.volume === 0 && symbol("sound", "silenced by you", "fair", true),
+    // Each kind has its place, so that one finds it at a glance.
+    h("span", { class: "place" }, muted),
+    h("span", { class: "place" }, p.in_game && symbol("game", "in game", "weak")),
+    h("span", { class: "ping" }, p.line?.ping ?? ""),
+    p.line ? h("span", { class: `bars ${p.line.grade}`, role: "img", "aria-label": p.line.meaning.split("\n")[0], "data-tip": p.line.meaning }, h("i"), h("i"), h("i")) : h("span", { class: "bars" }));
+}
+
+/** What is inside another is on the same card. */
+function channels() {
+  const cards = [];
+  for (const c of view.channels) {
+    if (c.depth === 0 || !cards.length) cards.push([]);
+    cards.at(-1).push(c);
+  }
+  return h("div", { key: "channels", class: "channels" }, cards.map((c) => h("div", { key: c[0].id, class: "card rooms" }, c.map(room))));
+}
+
+// ---- Settings
+
+function device(label, name, d) {
+  return row(label, h("select", { "aria-label": label, value: d.chosen ?? "", onchange: (e) => set(name, e.target.value || null) },
+    h("option", { value: "" }, "Windows default"),
+    d.unplugged && h("option", { key: "unplugged", value: d.chosen }, "Unplugged (using default)"),
+    d.all.map(([id, text]) => h("option", { key: id, value: id }, text))));
+}
+
+function flagChoice(s) {
+  const value = typeof s.country === "string" ? s.country : s.country.chosen;
+  return row("Flag", h("select", {
+    "aria-label": "Flag", value,
+    onchange: (e) => set("country", e.target.value.length === 2 ? { chosen: e.target.value } : e.target.value),
+  },
+    h("option", { value: "windows" }, `As in Windows (${s.region})`),
+    h("option", { value: "nothing" }, "None"),
+    countries.map(([code, name], i) => h("option", { key: code, value: code }, flag([i, name]), name))));
+}
+
+const keyChoice = (k) =>
+  row(k.label, k.choosing
+    ? h("span", { class: "asking", role: "status" }, "Press a key, or Esc to cancel")
+    : [
+        button(k.name ?? "Choose…", (e) => { e.target.blur(); act({ choose: k.key }); }, { class: k.name ? "key" : "", "aria-label": k.name ? `${k.label}: ${k.name}` : "Choose…" }),
+        k.name && iconButton("close", "Clear", () => act({ clear: k.key })),
+      ]);
+
+const administration = (s) =>
+  s.admin !== null && section("Administration", s.admin
+    ? s.bans.length
+      ? s.bans.map((b) => h("div", { key: b.number, class: "row ban" }, h("span", { class: "label" }, h("strong", {}, b.name), h("small", {}, b.why)),
+          iconButton("close", "Lift this ban", () => act({ lift_ban: b.number }))))
+      : h("p", { class: "note" }, "Nobody is banned")
+    : h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); act({ log_in: e.target.password.value }); e.target.reset(); } },
+        h("span", { class: "label" }, "Password"),
+        h("span", { class: "value" }, h("input", { type: "password", name: "password", autocomplete: "off", required: true, "aria-label": "Administrator password" }),
+          h("button", { type: "submit" }, "Log in"))));
+
+const settings = (s) =>
+  h("div", { key: "settings", class: "settings" },
+    section("Sound",
+      device("Speakers", "speakers", s.speakers),
+      row("Voice volume", slider("Voice volume", s.volume, 2, (v) => set("volume", v)))),
+    section("Microphone",
+      device("Microphone", "microphone", s.microphone),
+      row("Mic level", h("span", { class: "level", role: "meter", "aria-label": "Mic level", "aria-valuenow": s.level, style: { "--share": s.level } })),
+      toggle("Automatic volume", s.automatic_gain, "automatic_gain", "Brings your voice to the same loudness as everyone else's"),
+      !s.automatic_gain && row("Mic volume", slider("Mic volume", s.microphone_gain, 4, (v) => set("microphone_gain", v))),
+      toggle("Remove background noise", s.noise_suppression, "noise_suppression"),
+      toggle("Remove echo", s.echo_cancellation, "echo_cancellation", "For speakers instead of a headset: keeps others from hearing themselves")),
+    section("Talking",
+      h("div", { class: "row" }, h("div", { class: "either", role: "group" },
+        [["push_to_talk", "Push to talk"], ["voice", "Voice activation"]].map(([way, text]) =>
+          button(text, () => set("activation", way), { "aria-pressed": String(s.activation === way), disabled: !s.voice_activation })))),
+      !s.voice_activation && h("p", { class: "note fair" }, "This server allows only push to talk."),
+      s.activation === "voice" && row("Sensitivity",
+        h("span", { class: s.hears_speech ? "hears on" : "hears" }, s.hears_speech ? "Hears speech" : ""),
+        h("span", { class: "slider" }, h("input", {
+          type: "range", min: 0.02, max: 0.95, step: 0.01, "aria-label": "Sensitivity", value: String(1 - s.voice_threshold),
+          style: { "--share": (0.98 - s.voice_threshold) / 0.93 }, oninput: (e) => set("voice_threshold", 1 - Number(e.target.value)),
+        }))),
+      s.keys.map(keyChoice),
+      h("p", { class: "note" }, "Direct speech in game uses the push-to-talk key too. Radio keys are set in Arma, as before.")),
+    section("General",
+      flagChoice(s),
+      toggle("Move to the ACRE channel when Arma connects", s.follow_game, "follow_game"),
+      toggle("Install updates automatically", s.automatic_updates, "automatic_updates", "Asks GitHub for new versions every few hours. Never restarts by itself"),
+      h("p", { class: "note" }, s.version)),
+    administration(s));
+
+// ---- Below everything else
+
+function controls() {
+  const { speaking, game, microphone_muted: mic, sound_muted: sound } = view;
+  const big = (name, label, off, onclick, open) =>
+    h("button", { type: "button", class: off ? "off" : open ? "open" : "", "aria-label": label, "data-tip": label, "aria-pressed": String(Boolean(off || open)), onclick }, icon(name, off));
+  return h("footer", {},
+    view.needs_key && h("p", { key: "needs key", class: "poor" }, "No push-to-talk key yet: choose one in Settings."),
+    h("div", { key: "state", class: "state" },
+      symbol(speaking.icon, speaking.text, speaking.on ? "speaking on" : "speaking"),
+      h("span", { class: game.connected ? "game good" : "game" }, icon("game"), game.connected ? "Arma 3 connected" : "Waiting for Arma 3"),
+      h("span", { class: "version" }, game.version ?? "")),
+    h("div", { key: "dock", class: "dock" },
+      big("microphone", mic ? "Mic is off" : "Mute mic", mic, () => act({ mute: { microphone: !mic, sound } })),
+      big("sound", sound ? "Sound is off" : "Mute sound", sound, () => act({ mute: { microphone: mic, sound: !sound } })),
+      big("settings", "Settings", false, () => openSettings(!view.settings), view.settings)));
+}
+
+function openSettings(open) {
+  act({ open_settings: open });
+  document.querySelector("main").scrollTop = 0;
+}
+
+// ---- On top of everything else
+
+function question() {
+  const { kind, id, name } = dialog;
+  const close = () => { dialog = null; draw(); };
+  const [title, what] = { password: [`Password for ${name}`, "Join"], kick: [`Kick ${name}?`, "Kick"], ban: [`Ban ${name}?`, "Ban"] }[kind];
+  const submit = (e) => {
+    e.preventDefault();
+    const text = e.target.text.value;
+    act(kind === "password" ? { join: { channel: id, password: text } } : { dismiss: { id, ban: kind === "ban", reason: text } });
+    close();
+  };
+  return h("dialog", { key: "dialog", "aria-label": title, born: (d) => d.showModal(), oncancel: close },
+    h("form", { onsubmit: submit },
+      h("h2", {}, title),
+      h("input", kind === "password"
+        ? { name: "text", type: "password", autocomplete: "off", autofocus: true, "aria-label": "Password" }
+        : { name: "text", type: "text", autocomplete: "off", autofocus: true, "aria-label": "Reason", placeholder: "Reason, if you like" }),
+      kind === "ban" && h("p", { class: "note" }, "Applies to this person's PC, under any name."),
+      h("div", { class: "buttons" }, button("Cancel", close), h("button", { type: "submit", class: kind === "password" ? "primary" : "danger" }, what))));
+}
+
+/** Belongs to a person, not a place: it must not pass to somebody else when the list moves. */
+function personMenu() {
+  const p = view.channels.flatMap((c) => c.people).find((p) => p.id === menu.id && p.name === menu.name);
+  if (!p) return (menu = null);
+  const close = () => { menu = null; draw(); };
+  const dismiss = (kind) => { dialog = { kind, id: p.id, name: p.name }; close(); };
+  const height = view.admin ? 172 : 100;
+  return h("div", { key: `menu ${p.id}`, class: "menu", role: "dialog", "aria-label": `Volume of ${p.name}`, born: (m) => m.querySelector("input").focus(),
+    style: { left: `${within(menu.x, innerWidth - 248)}px`, top: `${within(menu.y, innerHeight - height - 8)}px` } },
+    h("p", {}, `Volume of ${p.name}`),
+    h("div", { class: "line" }, slider(`Volume of ${p.name}`, p.volume, 3, (volume) => act({ volume: { name: p.name, volume } }))),
+    button("Reset", () => { act({ volume: { name: p.name, volume: null } }); close(); }, { class: "item" }),
+    view.admin && h("hr"),
+    view.admin && button("Kick…", () => dismiss("kick"), { class: "item" }),
+    view.admin && button("Ban…", () => dismiss("ban"), { class: "item poor" }));
+}
+
+function explanation() {
+  return h("div", { key: "tip", class: "tip", role: "tooltip", born: placeTip, style: { "--x": tip.x, "--y": tip.y } }, tip.text);
+}
+
+/** Where there is room for it, now that its size is known. */
+function placeTip(t) {
+  const { width, height } = t.getBoundingClientRect();
+  const { left, right, top, bottom } = tip.of;
+  const below = bottom + 6 + height < innerHeight;
+  t.style.left = `${within((left + right - width) / 2, innerWidth - width - 8)}px`;
+  t.style.top = `${below ? bottom + 6 : top - 6 - height}px`;
+}
+
+// ---- All of it
+
+const installer = ({ error }) =>
+  h("div", { class: "installer" }, mark(), error
+    ? [h("p", { role: "alert" }, error), button("Close", () => act("close"))]
+    : [h("p", { role: "status" }, "Installing…"), h("div", { class: "spinner" })]);
+
+function draw() {
+  if (view.setup) return fill(document.body, [installer(view.setup)]);
+  fill(document.body, [
+    view.statistics && statistics(view.statistics),
+    h("main", {}, h("div", { key: "news", class: "all news" }, news()),
+      view.settings ? settings(view.settings) : view.login ? login(view.login) : view.waiting ? waiting(view.waiting) : channels()),
+    view.settings && h("div", { key: "close", class: "bar" }, button("Close settings", () => openSettings(false))),
+    controls(),
+    menu && personMenu(),
+    dialog && question(),
+    tip && explanation(),
+  ]);
+}
+
+// ---- Pointer and keyboard
+
+let later = 0;
+let over = null;
+function point(element) {
+  if (element === over) return;
+  over = element;
+  clearTimeout(later);
+  if (tip) { tip = null; draw(); }
+  if (element) later = setTimeout(() => {
+    // It may have gone meanwhile.
+    const text = element.isConnected && element.dataset.tip;
+    if (text) tip = { text, of: element.getBoundingClientRect() };
+    draw();
+  }, 450);
+}
+addEventListener("pointerover", (e) => point(e.target.closest?.("[data-tip]") ?? null));
+document.documentElement.addEventListener("pointerleave", () => point(null));
+
+addEventListener("pointerdown", (e) => {
+  point(null);
+  if (menu && !e.target.closest(".menu")) { menu = null; draw(); }
+}, true);
+addEventListener("blur", () => { if (menu) { menu = null; draw(); } });
+
+addEventListener("keydown", (e) => {
+  // The key to talk with is being chosen, not used.
+  if (view?.settings?.keys.some((k) => k.choosing)) return e.preventDefault();
+  if (e.key === "Escape" && menu) { menu = null; draw(); }
+  // This is no page to reload, print or search.
+  if (/^F\d+$/.test(e.key) || (e.ctrlKey && !e.altKey && /^[fgjnoprsu]$/i.test(e.key))) e.preventDefault();
+}, true);
+addEventListener("contextmenu", (e) => e.target.matches("input[type=text], input[type=password]") || e.preventDefault());
+// Side buttons of the mouse are for talking, not for going back.
+addEventListener("mouseup", (e) => e.button > 2 && e.preventDefault());
+
+countries = await invoke("countries");
+for (let known = 0; ;) {
+  let news;
+  try {
+    news = await invoke("look", { known });
+  } catch {
+    break; // It is closing.
+  }
+  if (!known) sent += news.actions;
+  known = news.number;
+  // Older than what was done here last: it would undo that for a moment.
+  if (news.actions < sent) continue;
+  view = news;
+  // Should one ever fail, the next one may be better.
+  queueMicrotask(draw);
+}

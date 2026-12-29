@@ -18,12 +18,12 @@ ASSETS = pathlib.Path(__file__).resolve().parent.parent / "crates/client/assets"
 
 def draw(size):
     """At eight times the size first, as that gives smoother edges."""
-    name = "logo.svg" if size >= 40 else "logo-small.svg"
+    name = "../ui/logo.svg" if size >= 40 else "logo-small.svg"
     big = size * (8 if size < 128 else 4)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         folder = pathlib.Path(folder)
         page = folder / "page.html"
-        source = (ASSETS / name).as_uri()
+        source = (ASSETS / name).resolve().as_uri()
         style = "margin:0;overflow:hidden"
         page.write_text(f'<body style="{style}"><img src="{source}" width="{big}" height="{big}" style="display:block">')
         subprocess.run(

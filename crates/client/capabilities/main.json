@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "What the page may ask of the program: nothing but this",
+  "windows": ["main"],
+  "permissions": ["allow-look", "allow-act", "allow-countries"]
+}

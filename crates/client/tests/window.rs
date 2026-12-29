@@ -8,23 +8,75 @@ use acre_client::net::{Network, IDENTITY_CHANGED};
 use acre_client::state::{Link, Shared, State};
 use acre_client::update::{Progress, Status as Update};
 use acre_client::window::App;
-use acre_client::{install, setup};
+use acre_client::{gui, install, setup};
 use acre_dummy::{endpoint, Dummy};
 use acre_proto::{Country, Order, Quality, Status, ToClient, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
 use acre_update::Version;
-use eframe::egui;
-use egui_kittest::kittest::{NodeT, Queryable};
-use egui_kittest::Harness;
+use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
+mod page;
+use page::Page;
+
+/// Where WebView2 keeps its files during the tests.
+fn window(size: (f64, f64)) -> gui::Options {
+    let folder = std::env::temp_dir().join(format!("crate-window-{}", std::process::id()));
+    gui::Options { size, smallest: Some((100.0, 100.0)), theme: None, folder }
+}
+
+/// Something with a name, as screen readers see it.
+#[derive(Debug)]
+struct Thing {
+    role: String,
+    name: String,
+    value: String,
+    node: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
 struct Robot {
-    window: Harness<'static, App>,
+    page: Page,
     state: Shared,
     update: Update,
+}
+
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Tries again until there is an answer: everything takes a moment to be seen.
+fn soon<T>(what: &str, mut attempt: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(result) = attempt() {
+            return result;
+        }
+        assert!(start.elapsed() < PATIENCE, "waited for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn things(page: &Page) -> Vec<Thing> {
+    let tree = page.accessible();
+    let text = |v: &Value| v["value"].as_str().map_or_else(String::new, str::to_owned);
+    let nodes = tree["nodes"].as_array().unwrap().iter().filter(|n| n["ignored"] != true);
+    let thing = |n: &Value| Thing {
+        role: text(&n["role"]),
+        name: text(&n["name"]),
+        value: text(&n["value"]),
+        node: n["backendDOMNodeId"].as_u64().unwrap_or(0),
+    };
+    nodes.map(thing).filter(|t| t.role != "InlineTextBox" && t.role != "RootWebArea").collect()
 }
 
 impl Robot {
@@ -33,102 +85,174 @@ impl Robot {
     }
 
     fn with_program(config: Config, program: PathBuf) -> Self {
+        Self::with_keys(config, program, || None)
+    }
+
+    fn with_keys(config: Config, program: PathBuf, pressed: fn() -> Option<u16>) -> Self {
         let state = State::new(config, None).shared();
         let network = Network::new(state.clone()).unwrap();
         let update = Update::default();
         let mut app = App::new(program, state.clone(), network, update.clone());
-        app.pressed = || None;
-        let window = Harness::builder()
-            .with_size([420.0, 1160.0])
-            .with_step_dt(0.02)
-            .build_ui_state(|ui, app: &mut App| app.show(ui), app);
-        let mut robot = Self { window, state, update };
-        robot.look();
+        app.pressed = pressed;
+        let page = Page::open(Box::new(app), window((420.0, 640.0)), (420, 1200));
+        let robot = Self { page, state, update };
+        robot.sees("Settings");
         robot
     }
 
-    fn look(&mut self) {
-        self.window.run_steps(3);
+    fn there(&self, text: &str) -> bool {
+        things(&self.page).iter().any(|t| t.name.contains(text) || t.value.contains(text))
     }
 
-    fn sees(&self, text: &str) -> bool {
-        self.window.query_all_by_label_contains(text).next().is_some()
+    fn there_as(&self, role: &str) -> bool {
+        things(&self.page).iter().any(|t| t.role == role)
     }
 
-    fn wait_for(&mut self, text: &str) {
+    /// Now or soon.
+    fn sees(&self, text: &str) {
         let start = Instant::now();
-        while !self.sees(text) {
-            assert!(start.elapsed() < Duration::from_secs(8), "waiting for {text:?}, seeing {:#?}", self.window.root());
-            std::thread::sleep(Duration::from_millis(10));
-            self.window.step();
+        while !self.there(text) {
+            let all = || things(&self.page).into_iter().map(|t| t.name).collect::<Vec<_>>();
+            assert!(start.elapsed() < PATIENCE, "waited for {text:?}, seeing {:?}", all());
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
-    fn click(&mut self, text: &str) {
-        self.window.get_by_label(text).click();
-        self.look();
+    fn misses(&self, text: &str) {
+        soon(&format!("{text:?} to go"), || (!self.there(text)).then_some(()));
     }
 
-    /// For what may move at the very moment it is clicked.
-    fn click_until(&mut self, text: &str, expected: &str) {
-        let start = Instant::now();
-        while !self.sees(expected) {
-            assert!(start.elapsed() < Duration::from_secs(8), "clicking {text:?} for {expected:?}");
-            if let Some(button) = self.window.query_by_label(text) {
-                button.click();
+    /// The first called exactly so, preferring what can be clicked over the text on it.
+    fn find(&self, name: &str) -> Thing {
+        soon(&format!("something called {name:?}"), || {
+            let mut all: Vec<_> = things(&self.page).into_iter().filter(|t| t.name == name).collect();
+            all.sort_by_key(|t| match t.role.as_str() {
+                "group" => 2,
+                "StaticText" | "LabelText" | "generic" | "heading" => 1,
+                _ => 0,
+            });
+            (!all.is_empty()).then(|| all.remove(0))
+        })
+    }
+
+    /// Brings it into view, and says where that is.
+    fn place_of(&self, thing: &Thing) -> Option<Place> {
+        let node = json!({ "backendNodeId": thing.node });
+        self.page.try_call("DOM.scrollIntoViewIfNeeded", node.clone())?;
+        let model = self.page.try_call("DOM.getBoxModel", node)?;
+        let at = |i: usize| model["model"]["border"][i].as_f64().unwrap();
+        Some(Place { left: at(0), top: at(1), right: at(4), bottom: at(5) })
+    }
+
+    fn place(&self, name: &str) -> Place {
+        soon(name, || self.place_of(&self.find(name)))
+    }
+
+    fn mouse(&self, kind: &str, (x, y): (f64, f64), button: &str, clicks: u32) {
+        let held = u32::from(kind == "mouseMoved" && button == "left");
+        let event = json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": held, "clickCount": clicks });
+        self.page.call("Input.dispatchMouseEvent", event);
+    }
+
+    fn press(&self, p: Place, button: &str, times: u32) {
+        let at = ((p.left + p.right) / 2.0, (p.top + p.bottom) / 2.0);
+        self.mouse("mouseMoved", at, "none", 0);
+        for n in 1..=times {
+            self.mouse("mousePressed", at, button, n);
+            self.mouse("mouseReleased", at, button, n);
+        }
+    }
+
+    fn click(&self, name: &str) {
+        self.press(self.place(name), "left", 1);
+    }
+
+    /// Of several the one furthest down, which is what a dialog brings.
+    fn last_place(&self, name: &str) -> Place {
+        let last = || things(&self.page).into_iter().rfind(|t| t.name == name && t.role != "StaticText");
+        soon(name, || self.place_of(&last()?))
+    }
+
+    fn click_until(&self, name: &str, expected: &str) {
+        soon(expected, || {
+            if !self.there(expected) && self.there(name) {
+                self.click(name);
             }
-            self.look();
-        }
+            self.there(expected).then_some(())
+        });
     }
 
-    fn wait_until_gone(&mut self, name: &str) {
-        let start = Instant::now();
-        while self.window.query_by_label(name).is_some() {
-            assert!(start.elapsed() < Duration::from_secs(8), "{name:?} is still there");
-            std::thread::sleep(Duration::from_millis(10));
-            self.window.step();
-        }
+    fn double_click(&self, name: &str) {
+        self.press(self.place(name), "left", 2);
     }
 
-    fn double_click(&mut self, text: &str) {
-        // Or the last click before would make it three.
-        self.window.run_steps(20);
-        let at = self.window.get_by_label(text).rect().center();
-        for pressed in [true, false, true, false] {
-            self.window.event(egui::Event::PointerMoved(at));
-            let button = egui::PointerButton::Primary;
-            self.window.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: Default::default() });
-            self.window.step();
-        }
-        self.look();
+    fn right_click(&self, name: &str) {
+        self.press(self.place(name), "right", 1);
     }
 
-    /// Opens a list by what it shows now, and picks something from it.
-    fn choose(&mut self, now: &str, what: &str) {
-        let list = self.window.get_all_by_role(egui::accesskit::Role::ComboBox);
-        list.into_iter().find(|n| n.accesskit_node().value().as_deref() == Some(now)).expect(now).click();
-        self.look();
+    fn hover(&self, name: &str) {
+        self.hover_at(self.place(name));
+    }
+
+    fn hover_at(&self, p: Place) {
+        self.mouse("mouseMoved", (1.0, 1.0), "none", 0);
+        self.mouse("mouseMoved", ((p.left + p.right) / 2.0, (p.top + p.bottom) / 2.0), "none", 0);
+    }
+
+    /// Moves a slider to this share of its length.
+    fn slide(&self, name: &str, share: f64) {
+        let p = self.place(name);
+        let y = (p.top + p.bottom) / 2.0;
+        self.mouse("mousePressed", ((p.left + p.right) / 2.0, y), "left", 1);
+        let to = (p.left + 8.0 + (p.right - p.left - 16.0) * share, y);
+        self.mouse("mouseMoved", to, "left", 0);
+        self.mouse("mouseReleased", to, "left", 1);
+    }
+
+    /// Opens a list and picks something from it.
+    fn choose(&self, list: &str, what: &str) {
+        self.click(list);
         self.click(what);
+        soon(what, || things(&self.page).iter().any(|t| t.name == list && t.value.contains(what)).then_some(()));
     }
 
-    fn hover(&mut self, at: egui::Pos2) {
-        // Off it first, or it would count as the same hover.
-        self.window.hover_at(egui::pos2(1.0, 1.0));
-        self.window.step();
-        self.window.hover_at(at);
-        self.window.run_steps(60);
+    fn key(&self, key: &str, code: u32) {
+        let text = if key == "Enter" { "\r" } else { "" };
+        for kind in ["keyDown", "keyUp"] {
+            let event = json!({ "type": kind, "key": key, "code": key, "windowsVirtualKeyCode": code, "text": text });
+            self.page.call("Input.dispatchKeyEvent", event);
+        }
     }
 
-    fn type_into(&mut self, field: &str, text: &str) {
-        self.window.get_by_label(field).focus();
-        self.window.step();
-        self.window.get_by_label(field).type_text(text);
-        self.look();
+    fn enter(&self) {
+        self.key("Enter", 13);
+    }
+
+    fn escape(&self) {
+        self.key("Escape", 27);
+    }
+
+    fn write(&self, text: &str) {
+        self.page.call("Input.insertText", json!({ "text": text }));
+    }
+
+    fn type_into(&self, field: &str, text: &str) {
+        self.click(field);
+        self.write(text);
     }
 
     fn config(&self) -> Config {
         self.state.lock().config.clone()
     }
+
+    fn until(&self, what: &str, condition: impl Fn(&Config) -> bool) {
+        soon(what, || condition(&self.config()).then_some(()));
+    }
+}
+
+/// WebView2 holds on to its files a little longer than the program runs.
+fn clear(folder: &std::path::Path) {
+    soon("an empty folder", || std::fs::remove_dir_all(folder).ok());
 }
 
 /// Runs until what comes with the address is dropped.
@@ -183,61 +307,58 @@ fn an_evening() {
     say(1, ToServer::Status(Status { microphone_muted: true, in_game: true, ..Status::default() }));
     say(2, ToServer::Status(Status { sound_muted: true, ..Status::default() }));
 
-    let mut ann = Robot::new(Config { password: "sesame".into(), ..Config::default() });
-    assert!(ann.sees("No push-to-talk key yet") && ann.sees("Waiting for Arma 3") && ann.sees("Not talking"));
+    let ann = Robot::new(Config { password: "sesame".into(), country: Shown::Nothing, ..Config::default() });
+    for text in ["No push-to-talk key yet", "Waiting for Arma 3", "Not talking"] {
+        ann.sees(text);
+    }
     ann.click("Connect"); // not possible without a name
-    assert!(ann.sees("Your name"));
     ann.type_into("Your name", "Ann");
     ann.type_into("Server", &server.to_string());
     ann.click("Connect when started");
-    ann.window.get_by_label("Server").focus();
-    ann.look();
-    ann.window.key_press(egui::Key::Enter);
-    ann.look();
-    ann.wait_for("Disconnect");
+    ann.until("the switch", |c| c.connect_on_start && c.name == "Ann" && c.server == server.to_string());
+    assert!(ann.there("Your name"));
+    ann.click("Server");
+    ann.enter();
+    ann.sees("Disconnect");
     for text in ["Lobby", "ACRE", "Staff (password)", "Ann", "Bob", "Cat", "in game", "mic off", "sound off"] {
-        ann.wait_for(text);
+        ann.sees(text);
     }
-    assert!(!ann.sees("First connection to") && ann.sees("Connected 0:0") && ann.sees("Loss out 0.0%"));
-    assert!(ann.config().connect_on_start && ann.config().known_servers.len() == 1);
+    assert!(!ann.there("First connection to"));
+    ann.sees("Connected 0:0");
+    ann.sees("Loss out 0.0%");
+    assert_eq!(ann.config().known_servers.len(), 1);
+    assert_eq!(
+        soon("the title", || Some(ann.page.window.title().unwrap()).filter(|t| t != "CRATE")),
+        "CRATE - Our server"
+    );
 
-    assert_eq!(ann.window.query_all_by_label("25 ms").count(), 3);
     // Flags are to the left of the names, signals at the right edge.
-    ann.window.run_steps(20);
     for (name, country, grade) in [
         ("Bob", "Norway", "Good connection"),
         ("Cat", "Sweden", "Some packet loss"),
         ("Dan", "Germany", "Bad connection"),
     ] {
-        let place = ann.window.get_by_label(name).rect();
-        ann.hover(place.left_center() - egui::vec2(12.0, 0.0));
-        assert!(ann.sees(country), "{country}");
-        ann.hover(egui::pos2(379.0, place.center().y));
-        assert!(ann.sees(grade) && ann.sees("Ping 25 ms"), "{grade}");
+        let (name, country, bars) = (ann.place(name), ann.place(country), ann.last_place(grade));
+        assert!(country.right < name.left && name.right < bars.left && bars.right > 380.0, "{country:?} {bars:?}");
+        assert!((country.top + country.bottom - bars.top - bars.bottom).abs() < 6.0, "{country:?} {bars:?}");
+        ann.hover_at(bars);
+        ann.sees("Loss 0.0% out");
+        ann.sees("Ping 25 ms");
     }
-    let statistics = ann.window.get_by_label_contains("Connected 0:").rect().center();
-    ann.hover(statistics);
-    assert!(ann.sees("The connection has not dropped."));
+    assert_eq!(things(&ann.page).iter().filter(|t| t.name == "25 ms" && t.role == "StaticText").count(), 3);
+    ann.hover("Loss out 0.0%");
+    ann.sees("The connection has not dropped.");
 
     // Bob is too quiet.
-    ann.window.get_by_label("Bob").click_secondary();
-    ann.look();
-    assert!(ann.sees("Volume of Bob"));
-    let slider = ann.window.get_by_role(egui::accesskit::Role::Slider).rect();
-    ann.window.drag_at(slider.center());
-    ann.window.step();
-    ann.window.drop_at(slider.left_center());
-    ann.look();
-    assert!(ann.config().people["Bob"] < 0.2, "{:?}", ann.config().people);
-    if !ann.sees("Reset") {
-        ann.window.get_by_label("Bob").click_secondary();
-        ann.look();
-    }
+    ann.right_click("Bob");
+    ann.sees("Volume of Bob");
+    ann.slide("Volume of Bob", 0.0);
+    ann.until("silence", |c| c.people.get("Bob").is_some_and(|v| *v < 0.2));
     ann.click("Reset");
-    assert!(ann.config().people.is_empty());
+    ann.until("nothing special", |c| c.people.is_empty());
+    ann.misses("Volume of Bob");
     ann.state.lock().config.people.insert("Bob".into(), 0.0);
-    ann.look();
-    assert!(ann.sees("silenced by you"));
+    ann.sees("silenced by you");
 
     // Bob says something.
     let mut encoder = Encoder::new().unwrap();
@@ -246,134 +367,142 @@ fn an_evening() {
         others[0].connection.send_datagram(voice.to_server()).unwrap();
     }
     let id = others[0].id;
-    let start = Instant::now();
-    while !ann.state.lock().is_talking(id) {
-        assert!(start.elapsed() < Duration::from_secs(3));
+    soon("Bob to talk", || {
         ann.state.lock().render(&mut [0; 960], 2);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    ann.look();
+        ann.state.lock().is_talking(id).then_some(())
+    });
+    soon("his row to say so", || (ann.page.ask("document.querySelectorAll('.talking').length") == 1).then_some(()));
 
     // Other channels: one open, one with a password.
-    let me = |ann: &Robot| ann.state.lock().online().unwrap().my_channel();
-    let arrive = |ann: &mut Robot, channel: u16| {
-        let start = Instant::now();
-        while me(ann) != channel {
-            assert!(start.elapsed() < Duration::from_secs(3), "still in {}", me(ann));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        ann.look();
+    let arrive = |channel: u16| {
+        let there = || (ann.state.lock().online().unwrap().my_channel() == channel).then_some(());
+        soon(&format!("channel {channel}"), there);
     };
     ann.double_click("ACRE");
-    arrive(&mut ann, 1);
-    ann.double_click("Staff (password)");
-    assert!(ann.sees("Password for Staff"));
+    arrive(1);
+    ann.double_click("Staff");
+    ann.sees("Password for Staff");
     ann.click("Cancel");
-    assert!(!ann.sees("Password for Staff"));
-    ann.double_click("Staff (password)");
-    ann.window.event(egui::Event::Text("wrong".into()));
-    ann.look();
-    ann.click("Join");
-    ann.wait_for("Wrong password for channel");
+    ann.misses("Password for Staff");
+    ann.double_click("Staff");
+    ann.sees("Password for Staff");
+    ann.write("wrong");
+    ann.press(ann.last_place("Join"), "left", 1);
+    ann.sees("Wrong password for channel");
     ann.click("OK");
-    assert!(!ann.sees("Wrong password for channel"));
-    ann.double_click("Staff (password)");
-    ann.window.event(egui::Event::Text("secret".into()));
-    ann.look();
-    ann.window.key_press(egui::Key::Enter);
-    ann.look();
-    arrive(&mut ann, 2);
+    ann.misses("Wrong password for channel");
+    ann.double_click("Staff");
+    ann.sees("Password for Staff");
+    ann.write("secret");
+    ann.enter();
+    arrive(2);
+    ann.misses("Password for Staff");
+    // Being there already, there is nothing to ask.
+    let here = "document.querySelector('[aria-current]').textContent.startsWith('Staff')";
+    soon("the page to know", || (ann.page.ask(here) == true).then_some(()));
+    ann.double_click("Staff");
+    assert!(!ann.there("Password for Staff"));
 
     // The other way to change channels.
-    let lobby = ann.window.get_by_label("Lobby").rect().center();
-    ann.hover(lobby);
+    ann.hover("Lobby");
     ann.click("Join");
-    arrive(&mut ann, 0);
+    arrive(0);
 
     ann.click("Mute mic");
+    ann.sees("Mic is off");
     ann.click("Mute sound");
-    assert!(ann.sees("Mic is off") && ann.sees("Sound is off"));
+    ann.sees("Sound is off");
     assert!(ann.state.lock().microphone_muted && ann.state.lock().sound_muted);
     ann.click("Disconnect");
-    ann.wait_for("Your name");
+    ann.sees("Your name");
 }
 
 #[test]
 fn every_setting() {
-    let mut ann = Robot::new(Config {
+    static PRESSED: AtomicU16 = AtomicU16::new(0);
+    let config = Config {
         name: "Ann".into(),
         microphone: Some("a headset long gone".into()),
+        speakers: Some("another one".into()),
         country: Shown::Nothing,
         ..Config::default()
-    });
+    };
+    let pressed = || Some(PRESSED.load(Ordering::Relaxed)).filter(|k| *k > 0);
+    let ann = Robot::with_keys(config, "nothing.exe".into(), pressed);
+    ann.type_into("Password", "a test");
+    ann.until("the password", |c| c.password == "a test");
     ann.click("Settings");
-    assert!(ann.sees(&format!("CRATE {}", acre_update::CURRENT)));
-    ann.choose("Unplugged (using default)", "Windows default");
-    assert_eq!(ann.config().microphone, None);
+    ann.sees(&format!("CRATE {}", acre_update::CURRENT));
+    ann.sees("Unplugged (using default)");
+    ann.choose("Microphone", "Windows default");
+    ann.until("the microphone", |c| c.microphone.is_none());
+    ann.choose("Speakers", "Windows default");
+    ann.until("the speakers", |c| c.speakers.is_none());
 
     for (label, value) in [
         ("Automatic volume", (|c| c.automatic_gain) as fn(&Config) -> bool),
         ("Remove background noise", |c| c.noise_suppression),
+        ("Remove echo", |c| c.echo_cancellation),
         ("Move to the ACRE channel when Arma connects", |c| c.follow_game),
         ("Install updates automatically", |c| c.automatic_updates),
     ] {
-        assert!(value(&ann.config()), "{label}");
+        let before = value(&ann.config());
+        assert_eq!(before, label != "Remove echo", "{label}");
         ann.click(label);
-        assert!(!value(&ann.config()), "{label}");
+        ann.until(label, |c| value(c) != before);
     }
-    assert!(!ann.config().echo_cancellation);
-    ann.click("Remove echo");
-    assert!(ann.config().echo_cancellation);
-    // Speakers, microphone.
-    let sliders: Vec<_> =
-        ann.window.get_all_by_role(egui::accesskit::Role::Slider).map(|s| s.rect().left_center()).collect();
-    assert_eq!(sliders.len(), 2);
-    for at in sliders {
-        ann.window.drag_at(at + egui::vec2(1.0, 0.0));
-        ann.window.step();
-        ann.window.drop_at(at + egui::vec2(1.0, 0.0));
-        ann.look();
+    ann.slide("Voice volume", 0.0);
+    ann.until("silence", |c| c.volume < 0.1);
+    ann.slide("Mic volume", 1.0);
+    ann.until("a loud microphone", |c| c.microphone_gain > 3.8);
+    // Percentages can be typed, and nonsense changes nothing.
+    for (text, share) in [("50%", 0.5), ("much", 0.5), ("999", 2.0)] {
+        ann.click("Voice volume in percent");
+        ann.write(text);
+        ann.enter();
+        ann.until(text, |c| c.volume == share);
+        ann.sees(&format!("{}%", share * 100.0));
     }
-    assert!(ann.config().volume < 0.2 && ann.config().microphone_gain < 0.2, "{:?}", ann.config());
 
     ann.click("Voice activation");
-    assert_eq!(ann.config().activation, Activation::Voice);
-    assert!(!ann.sees("Hears speech"));
+    ann.until("voice activation", |c| c.activation == Activation::Voice);
+    ann.slide("Sensitivity", 1.0);
+    ann.until("a keen ear", |c| c.voice_threshold < 0.1);
+    ann.misses("Hears speech");
     ann.state.lock().input_speech = 1.0;
     ann.state.lock().input_level = 0.5;
-    ann.look();
-    assert!(ann.sees("Hears speech"));
+    ann.sees("Hears speech");
     ann.click("Push to talk");
+    ann.misses("Sensitivity");
 
     // Keys, in the order talk, microphone, sound.
-    fn first<'a>(ann: &'a Robot, text: &'a str) -> egui_kittest::Node<'a> {
-        ann.window.get_all_by_label(text).next().unwrap()
-    }
-    first(&ann, "Choose…").click();
-    ann.look();
-    assert!(ann.sees("Press a key"));
-    ann.window.state_mut().pressed = || Some(0x1b);
-    ann.look();
-    ann.window.state_mut().pressed = || None;
+    let press = |key: u16| {
+        // Whatever chose this button is not the key meant.
+        PRESSED.store(13, Ordering::Relaxed);
+        ann.click("Choose…");
+        ann.sees("Press a key");
+        PRESSED.store(0, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(200));
+        PRESSED.store(key, Ordering::Relaxed);
+        // The page leaves it alone.
+        ann.key(" ", 32);
+        ann.misses("Press a key");
+        PRESSED.store(0, Ordering::Relaxed);
+    };
+    press(0x1b);
     assert_eq!(ann.config().talk_key, None, "Esc cancels");
     for _ in 0..3 {
-        first(&ann, "Choose…").click();
-        ann.window.step();
-        ann.window.state_mut().pressed = || Some(86);
-        ann.look();
-        ann.window.state_mut().pressed = || None;
-        ann.look();
+        press(86);
     }
     let c = ann.config();
     assert_eq!([c.talk_key, c.mute_microphone_key, c.mute_sound_key], [Some(86); 3]);
-    first(&ann, "Clear").click();
-    ann.look();
-    assert_eq!(ann.config().talk_key, None);
+    ann.click("Clear");
+    ann.until("no key", |c| c.talk_key.is_none() && c.mute_sound_key == Some(86));
 
-    ann.choose("None", "Albania");
-    assert_eq!(ann.config().country, Shown::Chosen("AL".into()));
-    ann.choose("Albania", "None");
-    assert_eq!(ann.config().country, Shown::Nothing);
+    ann.choose("Flag", "Albania");
+    ann.until("a flag", |c| c.country == Shown::Chosen("AL".into()));
+    ann.choose("Flag", "None");
+    ann.until("no flag", |c| c.country == Shown::Nothing);
 
     let version = Version::parse("9.8.7").unwrap();
     for (progress, text) in [
@@ -383,37 +512,39 @@ fn every_setting() {
         (Progress::Failed("no network".into()), "No update: no network"),
     ] {
         *ann.update.lock() = progress;
-        ann.look();
-        assert!(ann.sees(text), "{text}");
+        ann.sees(text);
     }
     ann.click("Close settings");
-    assert!(!ann.sees("Remove background noise"));
+    ann.misses("Remove background noise");
 }
 
 #[test]
 fn in_the_game() {
     let config = Config { name: "Ann".into(), talk_key: Some(86), ..Config::default() };
-    let mut ann = Robot::new(config);
+    let ann = Robot::new(config);
     let (game, _messages) = std::sync::mpsc::sync_channel(100);
     ann.state.lock().on_game_connected(game);
     ann.state.lock().on_game_message("getPluginVersion:,");
     ann.state.lock().on_game_message("getVOIPServerName:");
-    ann.look();
+    ann.sees("Arma 3 connected");
     // The state in the middle and the version on the right, where the buttons end. In the
     // smallest window the state makes room.
-    for width in [420.0, 340.0] {
-        ann.window.set_size(egui::vec2(width, 1160.0));
-        ann.look();
-        let place = |text| ann.window.get_by_label_contains(text).rect();
-        let (state, version, last) = (place("Arma 3 connected"), place("ACRE2 2."), place("Settings"));
-        assert!((version.right() - last.right()).abs() < 1.5, "{version} {last}");
-        assert!(state.right() < version.left(), "{state} {version}");
-        // Its icon is on the left of it.
-        let middle = (state.left() - 26.0 + state.right()) / 2.0;
-        assert_eq!((middle - width / 2.0).abs() < 1.5, width > 400.0, "{state}");
+    for width in [420, 340] {
+        ann.page.resize(width, 800);
+        let place = |class: &str| {
+            let b = ann.page.ask(&format!(
+                "(({{left, right}}) => [left, right])(document.querySelector('{class}').getBoundingClientRect())"
+            ));
+            (b[0].as_f64().unwrap(), b[1].as_f64().unwrap())
+        };
+        soon("the new size", || (ann.page.ask("innerWidth") == width).then_some(()));
+        let (state, version, last) = (place(".game"), place(".version"), place(".dock button:last-child"));
+        assert!((version.1 - last.1).abs() < 3.0, "{version:?} {last:?}");
+        assert!(state.1 < version.0 + 1.0, "{state:?} {version:?}");
+        let cut = ann.page.ask("(v => v.scrollWidth > v.clientWidth)(document.querySelector('.version'))");
+        assert_eq!(cut, false, "at {width}");
+        assert!(width < 400 || ((state.0 + state.1) / 2.0 - 210.0).abs() < 2.0, "{state:?}");
     }
-    ann.window.set_size(egui::vec2(420.0, 1160.0));
-    ann.look();
     ann.state.lock().transmitting = true;
     for (start, text) in [
         ("startRadioSpeaking:R,", "Talking on the radio"),
@@ -422,18 +553,21 @@ fn in_the_game() {
     ] {
         ann.state.lock().engine.on_voice_connected(1);
         ann.state.lock().on_game_message(start);
-        ann.look();
-        assert!(ann.sees(text), "{text}");
+        ann.sees(text);
         ann.state.lock().on_game_message(&start.replace("start", "stop"));
+        ann.misses(text);
     }
-    ann.look();
-    assert!(ann.sees("Talking") && !ann.sees("Not talking"));
+    ann.find("Talking");
 
     // An update must not interrupt.
-    *ann.update.lock() = Progress::Ready(Version::parse("9.8.7").unwrap());
-    ann.look();
+    let ready = Progress::Ready(Version::parse("9.8.7").unwrap());
+    *ann.update.lock() = ready.clone();
+    ann.hover("Restart now");
+    ann.sees("Not while Arma is connected");
     ann.click("Restart now");
-    assert_eq!(*ann.update.lock(), Progress::Ready(Version::parse("9.8.7").unwrap()));
+    // Not even if the page asked for it.
+    ann.page.ask("__TAURI_INTERNALS__.invoke('act', { action: 'restart' })");
+    assert_eq!(*ann.update.lock(), ready);
 }
 
 #[test]
@@ -442,7 +576,7 @@ fn trouble_with_the_connection() {
     let (server, stop) = serve(&runtime);
     // Someone else is there now.
     let known = std::collections::BTreeMap::from([(server.to_string(), "0".repeat(64))]);
-    let mut ann = Robot::new(Config {
+    let ann = Robot::new(Config {
         name: "Ann".into(),
         server: server.to_string(),
         password: "sesame".into(),
@@ -450,33 +584,32 @@ fn trouble_with_the_connection() {
         ..Config::default()
     });
     ann.click("Connect");
-    ann.wait_for(IDENTITY_CHANGED);
+    ann.sees(IDENTITY_CHANGED);
     ann.click("Trust the new identity");
-    ann.wait_for("Disconnect");
+    ann.sees("Disconnect");
 
     // The server goes away.
     drop(stop);
-    ann.wait_for("Connection lost. Reconnecting in");
+    ann.sees("Connection lost. Reconnecting in");
+    // Something in its place that says nothing, so that an attempt takes its time.
+    let _silent = soon("the address", || std::net::UdpSocket::bind(server).ok());
     ann.click("Now");
-    ann.wait_for("onnecting to 127.0.0.1");
+    ann.sees("onnecting to 127.0.0.1");
     ann.click_until("Cancel", "Your name");
 
     // On the way back.
     ann.state.lock().drops = 1;
     ann.state.lock().link = Link::Connecting;
-    ann.look();
-    assert!(ann.sees("Reconnecting to 127.0.0.1"));
+    ann.sees("Reconnecting to 127.0.0.1");
 
     // Never been there.
     ann.state.lock().drops = 0;
     ann.state.lock().link = Link::Connecting;
-    ann.look();
-    assert!(ann.sees("Connecting to 127.0.0.1"));
+    ann.sees("Connecting to 127.0.0.1");
     ann.state.lock().retry_at = Some(Instant::now() + Duration::from_secs(5));
-    ann.look();
-    assert!(ann.sees("No connection yet. Trying again in 5 s"));
+    ann.sees("No connection yet. Trying again in 5 s");
     ann.click("Cancel");
-    ann.wait_for("Your name");
+    ann.sees("Your name");
 }
 
 #[test]
@@ -490,19 +623,19 @@ fn updates_are_installed_on_request() {
     let new = folder.join("crate-update-999.0.0.exe");
     std::fs::copy(&system, &new).unwrap();
 
-    let mut ann = Robot::with_program(Config { name: "Ann".into(), ..Config::default() }, program.clone());
+    let ann = Robot::with_program(Config { name: "Ann".into(), ..Config::default() }, program.clone());
     *ann.update.lock() = Progress::Ready(Version::parse("999.0.0").unwrap());
-    ann.look();
-    assert!(ann.sees("CRATE 999.0.0 is ready"));
-    ann.window.get_by_label("Restart now").click();
-    ann.window.step();
-    ann.window.step();
+    ann.sees("CRATE 999.0.0 is ready");
+    ann.click("Restart now");
+    // Its window closes.
+    soon("the update", || (!new.exists() && ann.page.ended()).then_some(()));
     assert!(!new.exists() && std::fs::read(&program).unwrap() == std::fs::read(&system).unwrap());
     // One that is no program at all.
     std::fs::write(&new, "nonsense").unwrap();
-    ann.window.get_by_label("Restart now").click();
-    ann.look();
-    assert!(matches!(&*ann.update.lock(), Progress::Failed(_)), "{:?}", ann.update.lock());
+    let ann = Robot::with_program(Config { name: "Ann".into(), ..Config::default() }, program.clone());
+    *ann.update.lock() = Progress::Ready(Version::parse("999.0.0").unwrap());
+    ann.click("Restart now");
+    soon("an explanation", || matches!(&*ann.update.lock(), Progress::Failed(_)).then_some(()));
     let _ = std::fs::remove_dir_all(folder);
 }
 
@@ -522,20 +655,29 @@ fn a_hundred_and_twenty_people_are_drawn_quickly() {
             d
         })
         .collect();
-    let mut ann = Robot::new(Config {
+    let ann = Robot::new(Config {
         name: "Ann".into(),
         server: server.to_string(),
         password: "sesame".into(),
         ..Config::default()
     });
     ann.click("Connect");
-    ann.wait_for("Player 118");
-    let start = Instant::now();
-    ann.window.run_steps(50);
-    let frame = start.elapsed() / 50;
-    println!("one picture: {frame:?}");
-    // It draws ten a second.
-    assert!(frame < Duration::from_millis(30), "{frame:?}");
+    ann.sees("Player 118");
+    // How long the page is busy with one change after the other.
+    ann.page.call("Performance.enable", json!({}));
+    let busy = || {
+        let all = ann.page.call("Performance.getMetrics", json!({}));
+        let all = all["metrics"].as_array().unwrap().clone();
+        all.iter().find(|m| m["name"] == "TaskDuration").unwrap()["value"].as_f64().unwrap()
+    };
+    let before = busy();
+    for n in 0..20 {
+        ann.state.lock().set_muted(n % 2 == 0, false);
+        ann.sees(if n % 2 == 0 { "Mic is off" } else { "Mute mic" });
+    }
+    let one = (busy() - before) / 20.0;
+    println!("one change: {:.1} ms", one * 1000.0);
+    assert!(one < 0.1, "{one}");
     drop(others);
 }
 
@@ -547,32 +689,33 @@ fn the_installer_tells_what_went_wrong() {
             done.send(result).unwrap();
         }
         drop(done);
-        let mut window = Harness::builder()
-            .with_size([280.0, 300.0])
-            .build_ui_state(|ui, w: &mut setup::Window| w.show(ui), setup::Window::new(results));
-        window.run_steps(2);
-        assert!(window.query_by_label("Installing…").is_some());
-        std::thread::sleep(Duration::from_millis(1250));
-        window.run_steps(2);
-        window
+        installing(results)
     };
-    let window = install(Some(Err(anyhow::anyhow!("the disk is full"))));
-    assert!(window.query_by_label("Could not install: the disk is full").is_some());
-    window.get_by_label("Close").click();
-    let window = install(Some(Ok(PathBuf::from("missing.exe"))));
-    assert!(window.query_by_label_contains("missing.exe is missing").is_some());
-    // Both are clicked with the window still there.
-    let mut window = install(Some(Err(anyhow::anyhow!("no"))));
-    window.get_by_label("Close").click();
-    window.run_steps(2);
-    let (_working, results) = std::sync::mpsc::channel();
-    let mut window =
-        Harness::builder().build_ui_state(|ui, w: &mut setup::Window| w.show(ui), setup::Window::new(results));
-    std::thread::sleep(Duration::from_millis(1250));
-    window.run_steps(2);
-    assert!(window.query_by_label("Installing…").is_some(), "it takes as long as it takes");
-    let window = install(None);
-    assert!(window.query_by_label_contains("stopped unexpectedly").is_some());
+    let sees = |page: &Page, text: &str| {
+        soon(text, || things(page).iter().any(|t| t.name.contains(text)).then_some(()));
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let page = install(Some(Err(anyhow::anyhow!("the disk is full"))));
+            sees(&page, "Installing…");
+            sees(&page, "Could not install: the disk is full");
+            // It may be gone before it can answer.
+            page.try_call("Runtime.evaluate", json!({ "expression": "document.querySelector('button').click()" }));
+            soon("the end", || page.ended().then_some(()));
+        });
+        scope.spawn(|| sees(&install(Some(Ok(PathBuf::from("missing.exe")))), "missing.exe is missing"));
+        scope.spawn(|| sees(&install(None), "stopped unexpectedly"));
+        scope.spawn(|| {
+            let (_working, results) = std::sync::mpsc::channel();
+            let page = installing(results);
+            std::thread::sleep(Duration::from_millis(2500));
+            sees(&page, "Installing…"); // it takes as long as it takes
+        });
+    });
+}
+
+fn installing(results: std::sync::mpsc::Receiver<anyhow::Result<PathBuf>>) -> Page {
+    Page::open(Box::new(setup::Window::new(results)), window((300.0, 320.0)), (300, 320))
 }
 
 /// The real program, with folders and pipes of its own.
@@ -587,6 +730,7 @@ fn installs_starts_and_removes_itself() {
     let run = |program: &PathBuf, arguments: &[&str]| {
         let mut command = std::process::Command::new(program);
         command.args(arguments).env("CRATE_INSTALL_ROOT", &root).env("APPDATA", root.join("settings"));
+        command.env("LOCALAPPDATA", &root);
         command.env("CRATE_PIPES", format!("crate_itself_{}", std::process::id())).spawn().unwrap()
     };
     // Something is where it belongs.
@@ -594,13 +738,8 @@ fn installs_starts_and_removes_itself() {
     assert!(!run(&setup, &["--quiet"]).wait().unwrap().success());
     std::fs::remove_file(root.join("CRATE")).unwrap();
     // As by a double-click: this shows a window, and starts what it has installed.
-    // Computers without graphics, such as those that build releases, cannot show it.
     let mut first = run(&setup, &[]);
-    let graphics = first.wait().unwrap().success();
-    if !graphics {
-        println!("without a window");
-        assert!(run(&setup, &["--quiet"]).wait().unwrap().success());
-    }
+    assert!(first.wait().unwrap().success());
     let program = root.join("CRATE").join(install::PROGRAM);
     assert!(program.exists() && root.join("CRATE.lnk").exists());
     let settings = root.join("settings/crate-voice");
@@ -616,12 +755,12 @@ fn installs_starts_and_removes_itself() {
     // One that has ended, so that there is nothing to wait for.
     let mut second = run(&program, &["--after", &first.id().to_string(), "--connect"]);
     std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(second.try_wait().unwrap().is_none(), graphics, "it is running");
+    assert!(second.try_wait().unwrap().is_none(), "it is running");
     std::fs::remove_dir(&text).unwrap();
     // It has to be recognised whatever the server is called.
     let title: Vec<u16> = "CRATE - Our server\0".encode_utf16().collect();
     let window = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), title.as_ptr()) };
-    assert_eq!(!window.is_null(), graphics, "the title");
+    assert!(!window.is_null(), "the title");
 
     // Installing over it closes it first.
     assert!(run(&setup, &["--quiet"]).wait().unwrap().success());
@@ -630,10 +769,10 @@ fn installs_starts_and_removes_itself() {
         assert!(start.elapsed() < Duration::from_secs(5), "it did not close");
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(second.wait().unwrap().success(), graphics);
+    assert!(second.wait().unwrap().success());
     assert!(run(&program, &["--uninstall", "--quiet"]).wait().unwrap().success());
     assert!(!root.join("CRATE").exists() && !root.join("CRATE.lnk").exists());
-    std::fs::remove_dir_all(root).unwrap();
+    clear(&root);
 }
 
 /// The real program again: downloads a new version, and becomes it at the next start.
@@ -660,6 +799,7 @@ fn updates_itself() {
     let run = || {
         let mut command = std::process::Command::new(&program);
         command.env("CRATE_INSTALL_ROOT", folder.join("elsewhere")).env("APPDATA", folder.join("settings"));
+        command.env("LOCALAPPDATA", &folder);
         command.env("CRATE_RELEASES", &releases).env("CRATE_RELEASES_KEY", folder.join("key"));
         command.env("CRATE_PIPES", format!("crate_becomes_{}", std::process::id())).spawn().unwrap()
     };
@@ -674,22 +814,13 @@ fn updates_itself() {
     std::fs::write(settings.join("config.toml"), "name = 5").unwrap();
     let mut first = run();
     let downloaded = folder.join("crate-update-999.0.0.exe");
-    let mut graphics = true;
-    wait("the download", &mut || {
-        // Computers without graphics cannot show its window, and then it ends.
-        graphics = first.try_wait().unwrap().is_none();
-        downloaded.exists() || !graphics
-    });
-    if !graphics {
-        println!("without a window");
-        std::fs::write(&downloaded, &new).unwrap();
-    }
+    wait("the download", &mut || downloaded.exists());
     let end = |child: &mut std::process::Child| {
         wait("the end", &mut || {
             install::close_running(&program);
             child.try_wait().unwrap().is_some()
         });
-        assert_eq!(child.wait().unwrap().success(), graphics);
+        assert!(child.wait().unwrap().success());
     };
     end(&mut first);
 
@@ -710,7 +841,7 @@ fn updates_itself() {
         install::close_running(&program);
         std::fs::remove_file(&program).is_ok()
     });
-    std::fs::remove_dir_all(folder).unwrap();
+    clear(&folder);
 }
 
 /// Started without a server to go to, the test voice says so and ends.
@@ -734,91 +865,113 @@ fn what_the_keyboard_does() {
     let (server, _stop) = serve(&runtime);
     // Of whom nothing is known, not even the country.
     let _bob = join(&runtime, server, "Bob");
-    let mut ann = Robot::new(Config {
+    let ann = Robot::new(Config {
         name: "Ann".into(),
         server: server.to_string(),
         password: "sesame".into(),
         ..Config::default()
     });
     ann.click("Connect");
-    ann.wait_for("Bob");
-    ann.window.get_by_label("Settings").focus();
-    ann.look();
-    ann.window.key_press(egui::Key::Enter);
-    ann.look();
-    ann.wait_for("Close settings");
-    // Percentages can be typed.
-    let sliders = ann.window.get_all_by_role(egui::accesskit::Role::SpinButton);
-    let volume = sliders.into_iter().next().expect("a number to change");
-    volume.click();
-    ann.look();
-    ann.window.event(egui::Event::Text("50%".into()));
-    ann.look();
-    ann.window.key_press(egui::Key::Enter);
-    ann.look();
-    let c = ann.config();
-    assert!([c.volume, c.acre_global_volume].contains(&0.5) || format!("{c:?}").contains("0.5"), "{c:?}");
+    ann.sees("Bob");
+    // This is no page to reload.
+    ann.page.ask("window.mark = 1");
+    ann.key("F5", 116);
+    let print = json!({ "type": "keyDown", "key": "p", "code": "KeyP", "windowsVirtualKeyCode": 80, "modifiers": 2 });
+    ann.page.call("Input.dispatchKeyEvent", print);
+    // Nor one with a menu of its own, nor to go back in.
+    ann.right_click("Lobby");
+    ann.press(ann.place("Lobby"), "back", 1);
+    // An explanation where there is no room below.
+    ann.hover("Mute mic");
+    soon("an explanation", || ann.there_as("tooltip").then_some(()));
+    ann.page.ask("document.documentElement.dispatchEvent(new Event('pointerleave'))");
+    soon("no explanation", || (!ann.there_as("tooltip")).then_some(()));
+
+    let focus = |what: &str| ann.page.ask(&format!("document.querySelector('{what}').focus()"));
+    // The menu key on a person.
+    focus(".person[tabindex]");
+    ann.page.ask(
+        "document.activeElement.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))",
+    );
+    ann.sees("Volume of Bob");
+    ann.escape();
+    ann.misses("Volume of Bob");
+    ann.right_click("Bob");
+    ann.sees("Volume of Bob");
+    ann.click("Lobby");
+    ann.misses("Volume of Bob");
+    ann.right_click("Bob");
+    ann.sees("Volume of Bob");
+    ann.page.ask("dispatchEvent(new Event('blur'))");
+    ann.misses("Volume of Bob");
+
+    focus(".dock button:last-child");
+    ann.enter();
+    ann.sees("Close settings");
+    focus(".bar button");
+    ann.enter();
+    ann.misses("Close settings");
+    assert_eq!(ann.page.ask("window.mark"), 1);
 }
 
 #[test]
 fn everything_there_is_to_say_about_the_connection() {
     let runtime = Runtime::new().unwrap();
     let (server, _stop) = serve(&runtime);
-    let mut ann = Robot::new(Config { password: "sesame".into(), ..Config::default() });
+    let ann = Robot::new(Config { password: "sesame".into(), ..Config::default() });
     ann.state.lock().config.server = server.to_string();
     // The game may be there first; and without a name there is no connection.
     let (game, _messages) = std::sync::mpsc::sync_channel(100);
     ann.state.lock().on_game_connected(game);
     let mut network = Network::new(ann.state.clone()).unwrap();
     network.connect();
-    ann.wait_for("Enter your name and the server's address first.");
+    ann.sees("Enter your name and the server's address first.");
     ann.state.lock().config.name = "Ann".into();
     network.connect();
-    ann.wait_for("Disconnect");
+    ann.sees("Disconnect");
     let start = Instant::now();
     while ann.state.lock().online().unwrap().my_channel() != 1 {
         assert!(start.elapsed() < Duration::from_secs(3), "the game's channel");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let statistics = ann.window.get_by_label_contains("Connected 0:").rect().center();
     for (drops, text) in [(1, "dropped once"), (3, "dropped 3 times")] {
         ann.state.lock().drops = drops;
-        ann.hover(statistics);
-        assert!(ann.sees(text), "{text}");
+        std::thread::sleep(Duration::from_millis(300));
+        ann.hover("Loss out 0.0%");
+        ann.sees(text);
     }
     network.disconnect();
-    ann.wait_for("Your name");
+    ann.sees("Your name");
     // A server for something else.
     let (other, _stop) = serve_with(&runtime, &[("Lobby", "")]);
     ann.state.lock().config.server = other.to_string();
     network.connect();
-    ann.wait_for("This voice server has no channel for the mission");
+    ann.sees("This voice server has no channel for the mission");
     network.disconnect();
-    ann.wait_for("Your name");
+    ann.sees("Your name");
     // Nobody there at all.
     ann.state.lock().config.server = "nobody.invalid".into();
     network.connect();
-    ann.wait_for("cannot find");
+    ann.sees("cannot find");
 }
 
 #[test]
 fn the_server_may_allow_only_push_to_talk() {
     let runtime = Runtime::new().unwrap();
     let (server, _stop) = run(&runtime, acre_server::Config { voice_activation: false, ..rules() });
-    let mut ann = Robot::new(Config {
+    let ann = Robot::new(Config {
         name: "Ann".into(),
         server: server.to_string(),
         password: "sesame".into(),
         activation: Activation::Voice,
         ..Config::default()
     });
-    assert!(!ann.sees("No push-to-talk key yet"));
+    assert!(!ann.there("No push-to-talk key yet"));
     ann.click("Connect");
-    ann.wait_for("Disconnect");
-    ann.wait_for("No push-to-talk key yet");
-    ann.look(); // that line has moved the buttons
+    ann.sees("Disconnect");
+    ann.sees("No push-to-talk key yet");
     ann.click("Settings");
-    assert!(ann.sees("This server allows only push to talk."));
+    ann.sees("This server allows only push to talk.");
     ann.click("Voice activation");
     ann.click("Push to talk");
     assert_eq!(ann.config().activation, Activation::Voice, "their own choice, for other servers");
@@ -829,20 +982,69 @@ fn the_server_may_allow_only_push_to_talk() {
     assert!(ann.state.lock().microphone_open(false));
     ann.state.lock().talk_key_down = false;
     ann.click("Disconnect");
-    ann.wait_for("Voice activation");
-    assert!(!ann.sees("This server allows only push to talk."));
+    ann.misses("This server allows only push to talk.");
+    ann.sees("Voice activation");
     assert_eq!(ann.state.lock().activation(), Activation::Voice);
+}
+
+/// Whoever types fast and goes on at once must not see or save anything older.
+#[test]
+fn nothing_typed_is_lost() {
+    let ann = Robot::new(Config::default());
+    ann.page.ask(
+        "window.wrong = []; window.typed = ['', ''];
+        window.fields = [...document.querySelectorAll('.field input')].slice(0, 2);
+        window.check = () => fields.forEach((f, i) => f.value !== typed[i] && wrong.push([f.value, typed[i]]));
+        window.type = async (text, pause) => {
+            for (const [i, field] of fields.entries()) {
+                field.focus();
+                field.value = typed[i] = text;
+                field.dispatchEvent(new Event('input'));
+                field.blur();
+                for (let n = 0; n < pause; n++) { await new Promise((done) => setTimeout(done, 1)); check(); }
+            }
+        }; 0",
+    );
+    let letters = "abcdefghijklmnopqrstuvwxyz".repeat(3);
+    for n in 0..60 {
+        ann.page.ask(&format!("type('{}', {})", &letters[..=n], n % 4));
+    }
+    ann.until("the last of it", |c| c.name.len() == 60 && c.server.len() == 60);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(ann.config().name.len(), 60, "and nothing older after it");
+    assert_eq!(ann.page.ask("check(), wrong"), json!([]));
+}
+
+/// WebView2 loads the page again after a crash. What the lost one was still waiting for
+/// must not be missing in the new one.
+#[test]
+fn a_new_page_misses_nothing() {
+    let ann = Robot::new(Config::default());
+    for n in 0..5 {
+        ann.page.reload();
+        ann.sees("Settings");
+        ann.state.lock().microphone_muted = n % 2 == 0;
+        ann.sees(if n % 2 == 0 { "Mic is off" } else { "Mute mic" });
+    }
 }
 
 #[test]
 fn warnings_leave_room_for_the_rest() {
-    let mut ann = Robot::new(Config { name: "Ann".into(), ..Config::default() });
+    let ann = Robot::new(Config { name: "Ann".into(), ..Config::default() });
     ann.state.lock().warn("Something that takes many words to explain, and therefore more than one line. ".repeat(2));
-    ann.look();
-    let text = ann.window.get_by_label_contains("Something that").rect();
-    let (ok, field) = (ann.window.get_by_label("OK").rect(), ann.window.get_by_label("Connect").rect());
-    assert!(text.height() > 30.0 && text.height() < 100.0 && text.right() < ok.left(), "{text:?} {ok:?}");
-    assert!(field.top() > text.bottom() && field.bottom() < 700.0, "{field:?}");
+    ann.sees("Something that");
+    let area = |what: &str| {
+        let b = format!(
+            "(b => [b.left, b.top, b.right, b.bottom])(document.querySelector('{what}').getBoundingClientRect())"
+        );
+        let b = ann.page.ask(&b);
+        let [left, top, right, bottom] = [0, 1, 2, 3].map(|i| b[i].as_f64().unwrap());
+        Place { left, top, right, bottom }
+    };
+    let (text, ok, field) = (area(".news.fair p"), ann.place("OK"), ann.place("Connect"));
+    let height = text.bottom - text.top;
+    assert!(height > 30.0 && height < 100.0 && text.right <= ok.left, "{text:?} {ok:?}");
+    assert!(field.top > text.bottom && field.bottom < 700.0, "{field:?}");
 }
 
 #[test]
@@ -854,93 +1056,88 @@ fn administrators_kick_and_ban() {
     let config = acre_server::Config { admin_password: "boss".into(), channels, ..rules() };
     let (server, _stop) = run(&runtime, config);
     let [mut bob, mut eve, mut cat] = ["Bob", "Eve", "Cat"].map(|n| join(&runtime, server, n));
-    let mut ann = Robot::new(Config {
+    let ann = Robot::new(Config {
         name: "Ann".into(),
         server: server.to_string(),
         password: "sesame".into(),
         ..Config::default()
     });
     ann.click("Connect");
-    ann.wait_for("Cat");
-    assert!(ann.window.get_by_label("Pilots").rect().left() > ann.window.get_by_label("Training").rect().left() + 10.0);
-    ann.window.get_by_label("Bob").click_secondary();
-    ann.look();
-    assert!(ann.sees("Volume of Bob") && !ann.sees("Kick"));
-    ann.window.key_press(egui::Key::Escape);
-    ann.look();
+    ann.sees("Cat");
+    let left =
+        |n: usize| ann.page.ask(&format!("document.querySelectorAll('.name')[{n}].getBoundingClientRect().left"));
+    let [training, pilots] = [1, 2].map(|n| left(n).as_f64().unwrap());
+    assert!(pilots > training + 10.0, "what is inside is further right");
+    ann.right_click("Bob");
+    ann.sees("Volume of Bob");
+    assert!(!ann.there("Kick"));
+    ann.escape();
 
     ann.click("Settings");
     ann.type_into("Administrator password", "bass");
     ann.click("Log in");
-    ann.wait_for("Wrong administrator password.");
+    ann.sees("Wrong administrator password.");
     ann.type_into("Administrator password", "boss");
-    ann.window.key_press(egui::Key::Enter);
-    ann.look();
-    ann.wait_for("Nobody is banned");
+    ann.enter();
+    ann.sees("Nobody is banned");
     ann.click("Close settings");
-    ann.wait_for("administrator");
+    ann.sees("administrator");
 
-    let out = |ann: &mut Robot, who: &str, how: &str| {
-        ann.window.get_by_label(who).click_secondary();
-        ann.look();
+    let out = |ann: &Robot, who: &str, how: &str| {
+        ann.right_click(who);
         ann.click(how);
-        assert!(ann.sees(&format!("{} {who}?", how.trim_end_matches('…'))));
+        ann.sees(&format!("{} {who}?", how.trim_end_matches('…')));
     };
     let why = |who: &mut Dummy| {
         let why = who.wait(|m| if let ToClient::Dismissed(why) = m { Some(why.clone()) } else { None });
         runtime.block_on(why).unwrap()
     };
-    out(&mut ann, "Bob", "Kick…");
+    out(&ann, "Bob", "Kick…");
     ann.click("Cancel");
-    assert!(!ann.sees("Kick Bob?"));
-    out(&mut ann, "Bob", "Kick…");
-    ann.window.get_by_role(egui::accesskit::Role::TextInput).type_text("asleep");
-    ann.look();
-    ann.window.key_press(egui::Key::Enter);
-    ann.look();
+    ann.misses("Kick Bob?");
+    out(&ann, "Bob", "Kick…");
+    ann.write("asleep");
+    ann.enter();
     assert_eq!(why(&mut bob), "Ann kicked you from this server: asleep");
-    assert!(!ann.sees("Kick Bob?"));
-    ann.wait_until_gone("Bob");
+    ann.misses("Kick Bob?");
+    ann.misses("Bob");
 
-    // A menu stays with its person when the list moves.
+    // A menu goes with its person, and stays with them when the list moves.
+    let gone = join(&runtime, server, "Gus");
+    ann.right_click("Gus");
+    ann.sees("Volume of Gus");
+    drop(gone);
+    ann.misses("Volume of Gus");
     let above = join(&runtime, server, "Abe");
-    ann.wait_for("Abe");
-    ann.window.get_by_label("Cat").click_secondary();
-    ann.look();
-    assert!(ann.sees("Volume of Cat"));
+    ann.sees("Abe");
+    ann.right_click("Cat");
+    ann.sees("Volume of Cat");
     drop(above);
-    ann.wait_until_gone("Abe");
-    ann.look();
-    assert!(ann.sees("Volume of Cat") && !ann.sees("Volume of Eve"));
-    ann.window.key_press(egui::Key::Escape);
-    ann.look();
+    ann.misses("Abe");
+    ann.sees("Volume of Cat");
+    assert!(!ann.there("Volume of Eve"));
+    ann.escape();
 
     for who in ["Eve", "Cat"] {
-        out(&mut ann, who, "Ban…");
+        out(&ann, who, "Ban…");
         if who == "Eve" {
-            ann.window.get_by_role(egui::accesskit::Role::TextInput).type_text("rude");
-            ann.look();
+            ann.write("rude");
         }
         ann.click("Ban");
-        ann.wait_until_gone(who);
+        ann.misses(who);
     }
     assert_eq!(why(&mut eve), "Ann banned you from this server: rude");
     assert_eq!(why(&mut cat), "Ann banned you from this server.");
     ann.click("Settings");
-    ann.wait_for("by Ann: rude");
-    ann.window.get_all_by_label("Lift this ban").next().unwrap().click();
-    ann.look();
-    let start = Instant::now();
-    while ann.sees("Cat") {
-        assert!(start.elapsed() < Duration::from_secs(8));
-        ann.window.step();
-    }
-    assert!(ann.sees("Eve"));
+    ann.sees("by Ann: rude");
+    ann.click("Lift this ban");
+    ann.misses("Cat");
+    assert!(ann.there("Eve"));
 
     // Administrators are not safe from each other.
     let mut dan = join(&runtime, server, "Dan");
     runtime.block_on(dan.say(&ToServer::Admin("boss".into()))).unwrap();
     let id = ann.state.lock().online().unwrap().id;
     runtime.block_on(dan.say(&ToServer::Order(Order::Kick { id, reason: String::new() }))).unwrap();
-    ann.wait_for("Dan kicked you from this server.");
+    ann.sees("Dan kicked you from this server.");
 }

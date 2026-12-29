@@ -6,20 +6,24 @@
 //!
 //! What to show: main, settings, strict (settings where
 //! only push to talk is allowed), admin (settings of an administrator), ban, login, connecting, trouble or setup. With a file name, it
-//! saves a picture there and ends. It uses neither Arma's connection nor any sound device.
+//! saves a picture there and ends, after running a script in the page if there is one, too. It uses neither Arma's connection nor any sound device.
 
 use acre_client::codec::{Encoder, PACKET};
 use acre_client::config::Config;
 use acre_client::country::Shown;
+use acre_client::gui::{self, Stage};
 use acre_client::net::Network;
 use acre_client::state::{Link, State};
 use acre_client::update::{Progress, Status as Update};
-use acre_client::{setup, window::App};
+use acre_client::{setup, window};
 use acre_dummy::{endpoint, Dummy};
 use acre_proto::{Country, Quality, Status, ToServer, Voice};
 use acre_server::{ChannelConfig, Identity, Server};
-use eframe::egui;
-use std::time::{Duration, Instant};
+use serde_json::json;
+use std::time::Duration;
+
+#[path = "../tests/page/mod.rs"]
+mod page;
 
 /// Name, country, loss of what they hear in hundredths of a percent, in the game, talking.
 const PEOPLE: [(&str, &str, u16, bool, bool); 9] = [
@@ -34,36 +38,10 @@ const PEOPLE: [(&str, &str, u16, bool, bool); 9] = [
     ("Novak", "CZ", 0, false, false),
 ];
 
-struct Scene {
-    show: Box<dyn FnMut(&mut egui::Ui)>,
-    picture: Option<String>,
-    begin: Instant,
-}
-
-impl eframe::App for Scene {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        (self.show)(ui);
-        if self.begin.elapsed() > Duration::from_secs(4) {
-            if let Some(file) = self.picture.take() {
-                let ctx = ui.ctx().clone();
-                let save = move |image: std::sync::Arc<egui::ColorImage>| {
-                    let to = std::fs::File::create(&file).unwrap();
-                    let mut encoder = png::Encoder::new(to, image.resolution()[0] as u32, image.resolution()[1] as u32);
-                    encoder.set_color(png::ColorType::Rgba);
-                    encoder.write_header().unwrap().write_image_data(image.as_raw()).unwrap();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                };
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(save)));
-            }
-        }
-        ui.ctx().request_repaint_after(Duration::from_millis(50));
-    }
-}
-
-fn main() -> eframe::Result {
+fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let screen = arguments.first().map_or("main", String::as_str).to_owned();
-    let theme = if arguments.get(1).is_some_and(|t| t == "dark") { egui::Theme::Dark } else { egui::Theme::Light };
+    let dark = arguments.get(1).is_some_and(|t| t == "dark");
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let channel = |name: &str, password: &str| ChannelConfig {
@@ -173,45 +151,40 @@ fn main() -> eframe::Result {
         std::thread::sleep(Duration::from_millis(10));
     });
 
-    let size = match screen.as_str() {
-        "setup" => [280.0, 300.0],
-        "admin" => [420.0, 1130.0],
-        "settings" | "strict" => [420.0, 1010.0], // all of them
-        _ => [420.0, 620.0],
-    };
-    let mut show: Box<dyn FnMut(&mut egui::Ui)> = if screen == "setup" {
+    let (mut stage, mut options): (Box<dyn Stage>, _) = if screen == "setup" {
         let (done, results) = std::sync::mpsc::channel();
         std::mem::forget(done);
-        let mut window = setup::Window::new(results);
-        Box::new(move |ui| window.show(ui))
+        (Box::new(setup::Window::new(results)), setup::options())
     } else {
-        let mut app = App::new("nothing.exe".into(), state, network, update);
-        if screen == "ban" {
-            app.ask_to_dismiss(1, "Silva".into(), true);
-        }
-        if matches!(screen.as_str(), "settings" | "strict" | "admin") {
-            app.toggle_settings();
-        }
-        Box::new(move |ui| app.show(ui))
+        (Box::new(window::App::new("nothing.exe".into(), state, network, update)), window::options())
     };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size(size).with_icon(setup::icon()),
-        ..Default::default()
+    if matches!(screen.as_str(), "settings" | "strict" | "admin") {
+        stage.act(json!({ "open_settings": true })).unwrap();
+        options.size.1 = if screen == "admin" { 1250.0 } else { 1120.0 }; // all of them
+    }
+    options.theme = Some(if dark { tauri::Theme::Dark } else { tauri::Theme::Light });
+    options.folder = std::env::temp_dir().join(format!("crate-scene-{}", if dark { "dark" } else { "light" }));
+    // As somebody would do it.
+    let ban = "const all = [...document.querySelectorAll('.person')];
+        all.find((p) => p.textContent.includes('Silva')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+        [...document.querySelectorAll('.menu button')].at(-1).click();";
+    let Some(file) = arguments.get(2) else {
+        let later = move |w: &tauri::WebviewWindow| {
+            let w = w.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                if screen == "ban" {
+                    w.eval(ban).unwrap();
+                }
+            });
+        };
+        return gui::show(stage, options, later).unwrap();
     };
-    let scene = Scene {
-        show: Box::new(move |ui| {
-            let _alive = &runtime;
-            show(ui)
-        }),
-        picture: arguments.get(2).cloned(),
-        begin: Instant::now(),
-    };
-    eframe::run_native(
-        "CRATE",
-        options,
-        Box::new(move |c| {
-            c.egui_ctx.set_theme(theme);
-            Ok(Box::new(scene))
-        }),
-    )
+    let size = options.size;
+    let page = page::Page::open(stage, options, (size.0 as u32, size.1 as u32));
+    std::thread::sleep(Duration::from_secs(3));
+    let first = if screen == "ban" { ban } else { arguments.get(3).map_or("0", String::as_str) };
+    page.ask(first);
+    std::thread::sleep(Duration::from_millis(900));
+    std::fs::write(file, page.picture()).unwrap();
 }

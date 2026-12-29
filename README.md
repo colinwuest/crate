@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="crates/client/assets/logo.svg" width="128" alt="The logo: a crate under a parachute that is also radio waves">
+  <img src="crates/client/ui/logo.svg" width="128" alt="The logo: a crate under a parachute that is also radio waves">
 </p>
 
 # Combat Radio Audio Transport Engine
@@ -52,7 +52,7 @@ written in Rust. The Arma mod stays exactly as it is.
   cannot hear each other.
 - Someone has to run the server. It is one small program; see the
   [server guide](docs/server.md). There is a Docker image for Linux.
-- The client needs 64-bit Windows 10 or 11.
+- The client needs 64-bit Windows 10 or 11, with Microsoft's WebView2, which nearly all have.
 - There is no text chat.
 
 ## Security

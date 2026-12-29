@@ -59,7 +59,13 @@ def main():
     for label, family in missing:
         for text in families.get(family, ()):
             texts[text].add(label)
-    missing = [label for label, family in missing if family not in families]
+    # The text of this one is the same everywhere.
+    mozilla = next((t for t in texts if t.startswith("Mozilla Public License Version 2.0")), None)
+    if mozilla:
+        texts[mozilla] |= {label for label, family in missing if family[1] == "MPL-2.0"}
+        missing = [m for m in missing if m[1][1] != "MPL-2.0"]
+    # See below for WebView2.
+    missing = [label for label, family in missing if family not in families and not label.startswith("webview2-com")]
 
     if missing:
         lines += [
@@ -68,8 +74,10 @@ def main():
             "or the Boost Software License 1.0, whichever they name:",
             "  " + ", ".join(missing),
         ]
-    flags = pathlib.Path(__file__).parent.parent / "crates/client/assets/flags-LICENSE.txt"
-    texts.setdefault(flags.read_text(encoding="utf-8").strip(), set()).add("flag-icons (flag pictures)")
+    assets = pathlib.Path(__file__).parent.parent / "crates/client/assets"
+    for name, label in (("flags", "flag-icons (flag pictures)"), ("webview2", "WebView2 loader, webview2-com")):
+        text = (assets / f"{name}-LICENSE.txt").read_text(encoding="utf-8").strip()
+        texts.setdefault(text, set()).add(label)
     for text, users in sorted(texts.items(), key=lambda t: sorted(t[1])):
         lines += ["", "=" * 80, ", ".join(sorted(users)), "=" * 80, "", text]
     pathlib.Path(output).write_text("\n".join(lines) + "\n", encoding="utf-8")
