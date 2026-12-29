@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.3.0
 
 - **Text chat.** Each channel has one, and *Message* in the menu of a name writes to that person
   alone. A button next to the ones for muting opens it beside the channels. The window gets
